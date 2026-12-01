@@ -177,3 +177,27 @@ test('CLI export emits safe JSON summary and protects state without scoped fresh
   assert.match(exportText, /"type":"manifest"/);
   await assert.rejects(() => readFile(pullStatePath, 'utf8'), /ENOENT/);
 });
+
+test('CLI demo prints GitHub star hint only when stdout is an interactive TTY', async () => {
+  const prevTTY = process.stdout.isTTY;
+  const originalWrite = process.stdout.write;
+  const runDemo = async (ttyValue) => {
+    let out = '';
+    Object.defineProperty(process.stdout, 'isTTY', { value: ttyValue, configurable: true });
+    process.stdout.write = (chunk) => {
+      out += chunk;
+      return true;
+    };
+    await main(['demo']);
+    return out;
+  };
+  try {
+    const pipedOut = await runDemo(false);
+    assert.doesNotMatch(pipedOut, /Star on GitHub:/);
+    const ttyOut = await runDemo(true);
+    assert.match(ttyOut, /Star on GitHub: https:\/\/github\.com\/lifan-builds\/foliofen-cli/);
+  } finally {
+    Object.defineProperty(process.stdout, 'isTTY', { value: prevTTY, configurable: true });
+    process.stdout.write = originalWrite;
+  }
+});

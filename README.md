@@ -43,6 +43,17 @@ npm install --global .
 foliofen-cli demo
 ```
 
+### Updating
+
+Check for or install the latest release:
+
+```bash
+foliofen-cli update --check
+foliofen-cli update
+```
+
+Interactive terminal commands check for new releases at most once every 12 hours (cached in `~/.cache/foliofen-cli/update-check.json`, snoozed for 24 hours per version). Set `FOLIOFEN_NO_UPDATE_CHECK=1` or `NO_UPDATE_NOTIFIER=1` to disable automatic update checks.
+
 ## Configure
 
 Set the portal URL in your shell or in the default private data directory:

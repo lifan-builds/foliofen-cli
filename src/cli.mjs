@@ -34,13 +34,21 @@ import {
 } from './browser/mychart-auth.js';
 import { loadEnvironmentFile } from './core/env.js';
 import { formatSyntheticDemo } from './core/demo.js';
+import {
+  getUpdateStatus,
+  isUpdateCheckDisabled,
+  markUpdateNotified,
+  runUpdate,
+} from './core/update.js';
 
 export const ATTRIBUTION = 'Based on Foliofen CLI by lifan-builds (https://github.com/lifan-builds/foliofen-cli)';
+const GITHUB_STAR_LINE = 'Star on GitHub: https://github.com/lifan-builds/foliofen-cli';
 
 function usage() {
   return `Usage:
   foliofen-cli demo
   foliofen-cli --version
+  foliofen-cli update [--check] [--json]
   foliofen-cli browser start [--visible|--headless] [--profile PATH] [--data-dir PATH] [--url URL]
   foliofen-cli browser check
   foliofen-cli browser validate
@@ -106,6 +114,7 @@ function parseOptions(argv) {
     else if (arg === '--store' || arg === '--store-path') options.storePath = path.resolve(next());
     else if (arg === '--json-summary') options.jsonSummary = true;
     else if (arg === '--json') options.json = true;
+    else if (arg === '--check') options.check = true;
     else if (arg === '--validate') options.validate = true;
     else if (arg === '--wait') options.wait = true;
     else if (arg === '--id') options.id = next();
@@ -150,6 +159,7 @@ async function commandBrowser(subcommand, options) {
       headless: options.headless === true,
       mychartUrl: options.url,
     });
+    if (process.stderr.isTTY) process.stderr.write(`${GITHUB_STAR_LINE}\n`);
     await waitForBrowserDisconnect(result.browser);
     return;
   }
@@ -444,6 +454,104 @@ function formatCounts(counts = {}) {
     .join(', ');
 }
 
+export async function maybePrintUpdateNotice({
+  stderr = process.stderr,
+  jsonOutput = false,
+  ...statusOptions
+} = {}) {
+  if (jsonOutput || !stderr?.isTTY) return false;
+  const status = await getUpdateStatus({ cachedOnly: true, ...statusOptions });
+  if (!status.should_notify || !status.latest_version) return false;
+  stderr.write(
+    `Update available: foliofen-cli v${status.current_version} -> v${status.latest_version} · ${status.upgrade_command}\n`,
+  );
+  markUpdateNotified(status.latest_version, {
+    cachePath: statusOptions.cachePath,
+    homeDir: statusOptions.homeDir,
+    nowFn: statusOptions.nowFn,
+  });
+  return true;
+}
+
+async function withInteractiveUpdateNotice(jsonOutput, fn) {
+  const canNotify = !jsonOutput && Boolean(process.stderr.isTTY);
+  let bgController = null;
+  let bgPromise = null;
+  if (canNotify && !isUpdateCheckDisabled()) {
+    bgController = new AbortController();
+    bgPromise = getUpdateStatus({ signal: bgController.signal }).catch(() => null);
+  }
+  let succeeded = false;
+  try {
+    const result = await fn();
+    succeeded = true;
+    return result;
+  } finally {
+    if (bgPromise && bgController) {
+      if (succeeded) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            bgController.abort();
+            resolve();
+          }, 50);
+          timer.unref?.();
+          bgPromise.finally(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      } else {
+        bgController.abort();
+      }
+    }
+    if (succeeded && canNotify) {
+      await maybePrintUpdateNotice({ jsonOutput }).catch(() => {});
+    }
+  }
+}
+
+async function commandUpdate(options = {}) {
+  const result = await runUpdate({ checkOnly: Boolean(options.check) });
+  if (options.json) {
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return result;
+  }
+  if (result.mode === 'check') {
+    if (!result.ok) {
+      console.error(`Update check failed: ${result.error}`);
+      process.exitCode = 1;
+      return result;
+    }
+    if (result.update_available) {
+      console.log(`Update available: foliofen-cli v${result.current_version} -> v${result.latest_version}`);
+      console.log(`Install kind: ${result.install_kind}`);
+      console.log(`Upgrade: ${result.upgrade_command}`);
+    } else {
+      console.log(`foliofen-cli v${result.current_version} is up to date (latest: v${result.latest_version}).`);
+    }
+    return result;
+  }
+  if (!result.ok) {
+    console.error(`Update failed: ${result.error}`);
+    for (const step of result.steps || []) {
+      console.error(`  • ${step.step}: ${step.ok ? 'OK' : 'FAILED'}`);
+    }
+    process.exitCode = 1;
+    return result;
+  }
+  if (result.action_required) {
+    console.log(result.message);
+    return result;
+  }
+  const versionSuffix = result.new_version ? ` (v${result.new_version})` : '';
+  console.log(`foliofen-cli updated${versionSuffix}.`);
+  for (const step of result.steps || []) {
+    console.log(`  • ${step.step}: ${step.ok ? 'OK' : 'FAILED'}`);
+  }
+  return result;
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const [command, subcommand, ...rest] = argv;
   if (command === '--version' || command === '-v') {
@@ -459,13 +567,25 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(usage());
     return;
   }
+  if (command === 'update') {
+    if (['help', '--help', '-h'].includes(subcommand)) {
+      process.stdout.write(usage());
+      return;
+    }
+    const updateOptions = parseOptions([subcommand, ...rest].filter(Boolean));
+    if (updateOptions.help) {
+      process.stdout.write(usage());
+      return;
+    }
+    return commandUpdate(updateOptions);
+  }
   if (command === 'sync') {
     const syncOptions = applyRuntimePathDefaults(parseOptions([subcommand, ...rest].filter(Boolean)));
     if (syncOptions.help) {
       process.stdout.write(usage());
       return;
     }
-    return commandSync(syncOptions);
+    return withInteractiveUpdateNotice(Boolean(syncOptions.json || syncOptions.jsonSummary), () => commandSync(syncOptions));
   }
   if (command === 'demo') {
     const demoOptions = parseOptions([subcommand, ...rest].filter(Boolean));
@@ -474,6 +594,7 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     process.stdout.write(`${formatSyntheticDemo()}\n`);
+    if (process.stdout.isTTY) process.stdout.write(`\n${GITHUB_STAR_LINE}\n`);
     return;
   }
   if (['browser', 'records', 'export'].includes(command) && ['help', '--help', '-h'].includes(subcommand)) {
@@ -485,9 +606,10 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(usage());
     return;
   }
-  if (command === 'browser') return commandBrowser(subcommand, options);
-  if (command === 'records') return commandRecords(subcommand, options);
-  if (command === 'export') return commandExport(subcommand, options);
+  const jsonOutput = Boolean(options.json || options.jsonSummary);
+  if (command === 'browser') return withInteractiveUpdateNotice(jsonOutput, () => commandBrowser(subcommand, options));
+  if (command === 'records') return withInteractiveUpdateNotice(jsonOutput, () => commandRecords(subcommand, options));
+  if (command === 'export') return withInteractiveUpdateNotice(jsonOutput, () => commandExport(subcommand, options));
   throw new Error(`Unknown command: ${command}`);
 }
 
