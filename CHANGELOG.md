@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- Add cached auto-update checks, the `foliofen-cli update` command, and interactive TTY update notices.
+- Honor `.env` `AWESOME_MYCHART_URL` during `browser start`/`browser ensure` and fix global install instructions in CLI help and README.
+- Improve sync resilience for bare note authorization, consult attestations, and visit restore races.
+- Add tokenless npm OIDC Trusted Publishing release workflow and npm 12+ `check:release` compatibility.
+
 ## 0.1.2
 
 - Relicensed as open source `AGPL-3.0-only` with Section 7 attribution terms (`LICENSE`, `ATTRIBUTION.md`); `foliofen-cli --version` prints the attribution. Contributions need a one-time CLA (`CLA.md`).
