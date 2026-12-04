@@ -253,7 +253,7 @@ test('parseNpmPackOutput supports npm <=11 array and npm 12+ keyed object format
   assert.throws(() => parseNpmPackOutput('null'), /unexpected npm pack output/);
 });
 
-test('CLA workflow avoids pull_request_target and untrusted checkouts and has valid embedded ESM syntax', async () => {
+test('CLA workflow avoids pull_request_target and untrusted checkouts and has valid embedded script syntax', async () => {
   const { readFile } = await import('node:fs/promises');
   const claPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'cla.yml');
   const content = await readFile(claPath, 'utf8');
@@ -261,16 +261,22 @@ test('CLA workflow avoids pull_request_target and untrusted checkouts and has va
   assert.doesNotMatch(content, /\bpull_request_target\b/);
   assert.doesNotMatch(content, /\bactions\/checkout\b/);
   assert.match(content, /^permissions:\s*\{\}\s*$/m);
+  assert.match(content, /^concurrency:\n\s+group:\s+cla-signatures-\$\{\{\s*github\.repository\s*\}\}\n\s+cancel-in-progress:\s+false\s*$/m);
   assert.match(content, /^\s*pull_request:\s*$/m);
   assert.match(content, /^\s*issue_comment:\s*$/m);
+  assert.match(content, /BOT_LOGIN\s*=\s*'github-actions\[bot\]'/);
+  assert.match(content, /c\.user\?\.login\s*===\s*BOT_LOGIN/);
+  assert.match(content, /ev\.comment\?\.user\?\.type\s*===\s*'Bot'/);
 
-  const blocks = [...content.matchAll(/node --input-type=module <<'EOF'\n([\s\S]*?)\n\s*EOF/g)];
-  assert.equal(blocks.length, 2);
+  const invocations = [...content.matchAll(/^\s*run:\s*node -e "\$CLA_SCRIPT"\s*$/gm)];
+  assert.equal(invocations.length, 2);
+
+  const scriptMatch = content.match(/^  CLA_SCRIPT: \|\n((?:(?:    .*|)\n)+)/m);
+  assert.ok(scriptMatch, 'expected embedded CLA_SCRIPT block');
+  const scriptSource = scriptMatch[1].replace(/^    /gm, '');
 
   const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-cla-syntax-'));
-  for (let i = 0; i < blocks.length; i += 1) {
-    const scriptFile = path.join(tempDir, `cla-job-${i + 1}.mjs`);
-    await writeFile(scriptFile, blocks[i][1], 'utf8');
-    await execFileAsync(process.execPath, ['--check', scriptFile]);
-  }
+  const scriptFile = path.join(tempDir, 'cla-script.cjs');
+  await writeFile(scriptFile, scriptSource, 'utf8');
+  await execFileAsync(process.execPath, ['--check', scriptFile]);
 });

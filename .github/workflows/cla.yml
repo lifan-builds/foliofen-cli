@@ -8,313 +8,199 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: cla-signatures-${{ github.repository }}
+  cancel-in-progress: false
+
 env:
-  CLA_DOCUMENT_URL: https://github.com/lifan-builds/foliofen-cli/blob/main/CLA.md
-  CLA_SIGNATURES_BRANCH: cla-signatures
-  CLA_SIGNATURES_PATH: signatures/cla.json
-  CLA_ALLOWLIST: lifan-builds,dependabot[bot],github-actions[bot]
+  CLA_BRANCH: cla-signatures
+  CLA_PATH: signatures/cla.json
+  CLA_DOC_URL: https://github.com/${{ github.repository }}/blob/main/CLA.md
   CLA_SIGN_PHRASE: I have read the CLA Document and I hereby sign the CLA
+  CLA_ALLOWLIST: lifan-builds,dependabot[bot],github-actions[bot]
+  CLA_SCRIPT: |
+    const fs = require('node:fs');
+    const API = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/$/, '');
+    const { GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: TOKEN, CLA_MODE: MODE, CLA_DOC_URL: DOC_URL, CLA_SIGN_PHRASE: SIGN_PHRASE } = process.env;
+    const BRANCH = process.env.CLA_BRANCH || 'cla-signatures';
+    const CLA_PATH = process.env.CLA_PATH || 'signatures/cla.json';
+    const ALLOWLIST = new Set((process.env.CLA_ALLOWLIST || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const MARKER = '<!-- lifan-builds-cla-bot -->';
+    const BOT_LOGIN = 'github-actions[bot]';
+
+    async function gh(method, pathOrUrl, body, ok404 = false) {
+      const url = /^https?:\/\//.test(pathOrUrl) ? pathOrUrl : `${API}${pathOrUrl}`;
+      const res = await fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${TOKEN}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'lifan-builds-cla',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (ok404 && res.status === 404) return { status: 404, data: null, headers: res.headers };
+      const text = await res.text();
+      let data = null;
+      if (text) { try { data = JSON.parse(text); } catch { data = text; } }
+      if (!res.ok) {
+        const err = new Error(`GitHub API ${method} ${url} failed (${res.status}): ${text.slice(0, 240)}`);
+        err.status = res.status;
+        throw err;
+      }
+      return { status: res.status, data, headers: res.headers };
+    }
+
+    async function ghPaginate(path) {
+      const items = [];
+      let url = `${API}${path}${path.includes('?') ? '&' : '?'}per_page=100`;
+      while (url) {
+        const res = await gh('GET', url);
+        if (Array.isArray(res.data)) items.push(...res.data);
+        const m = (res.headers.get('link') || '').match(/<([^>]+)>;\s*rel="next"/i);
+        url = m ? m[1] : null;
+      }
+      return items;
+    }
+
+    async function loadSignatures() {
+      const res = await gh('GET', `/repos/${REPO}/contents/${CLA_PATH}?ref=${encodeURIComponent(BRANCH)}`, null, true);
+      if (res.status === 404 || !res.data?.content) return { sha: null, list: [] };
+      const parsed = JSON.parse(Buffer.from(res.data.content, 'base64').toString('utf8'));
+      return { sha: res.data.sha || null, list: Array.isArray(parsed.signedContributors) ? parsed.signedContributors : [] };
+    }
+
+    async function saveSignatures(list, sha, login) {
+      const content = `${JSON.stringify({ signedContributors: list }, null, 2)}\n`;
+      const ref = await gh('GET', `/repos/${REPO}/git/ref/heads/${encodeURIComponent(BRANCH)}`, null, true);
+      if (ref.status === 404) {
+        const blob = (await gh('POST', `/repos/${REPO}/git/blobs`, { content, encoding: 'utf-8' })).data;
+        const tree = (await gh('POST', `/repos/${REPO}/git/trees`, { tree: [{ path: CLA_PATH, mode: '100644', type: 'blob', sha: blob.sha }] })).data;
+        const commit = (await gh('POST', `/repos/${REPO}/git/commits`, { message: `chore(cla): initialize ${BRANCH} branch`, tree: tree.sha, parents: [] })).data;
+        await gh('POST', `/repos/${REPO}/git/refs`, { ref: `refs/heads/${BRANCH}`, sha: commit.sha });
+        return;
+      }
+      await gh('PUT', `/repos/${REPO}/contents/${CLA_PATH}`, {
+        message: `chore(cla): record signature for @${login}`,
+        content: Buffer.from(content, 'utf8').toString('base64'),
+        branch: BRANCH,
+        ...(sha ? { sha } : {}),
+      });
+    }
+
+    (async () => {
+      const ev = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+      let pr = ev.pull_request;
+      let prNum = pr?.number;
+      let isSign = false;
+      if (MODE === 'sign') {
+        if (!ev.issue?.pull_request || ev.comment?.user?.type === 'Bot') return;
+        const trimmed = String(ev.comment?.body || '').trim();
+        isSign = trimmed === SIGN_PHRASE;
+        if (!isSign && trimmed.toLowerCase() !== 'recheck') return;
+        prNum = ev.issue.number;
+        pr = (await gh('GET', `/repos/${REPO}/pulls/${prNum}`)).data;
+      }
+      if (!pr || pr.state !== 'open') return;
+
+      const store = await loadSignatures();
+      const signedNames = new Set(store.list.map((c) => String(c.name || '').toLowerCase()).filter(Boolean));
+      const signedIds = new Set(store.list.map((c) => c.id).filter((id) => id !== null && id !== undefined));
+      if (MODE === 'sign' && isSign) {
+        const user = ev.comment.user;
+        const low = String(user.login || '').toLowerCase();
+        if (low && !ALLOWLIST.has(low) && !signedNames.has(low) && !signedIds.has(user.id)) {
+          store.list.push({ name: user.login, id: user.id, comment_id: ev.comment.id, created_at: ev.comment.created_at || new Date().toISOString(), repoId: ev.repository?.id ?? null, pullRequestNo: prNum });
+          await saveSignatures(store.list, store.sha, user.login);
+          signedNames.add(low);
+          if (user.id !== null && user.id !== undefined) signedIds.add(user.id);
+        }
+      }
+
+      const commits = await ghPaginate(`/repos/${REPO}/pulls/${prNum}/commits`);
+      const unsigned = [], seen = new Set(), unlinked = [];
+      for (const c of commits) {
+        if (c.author?.login) {
+          const low = c.author.login.toLowerCase();
+          if (!ALLOWLIST.has(low) && !signedNames.has(low) && !signedIds.has(c.author.id) && !seen.has(low)) {
+            seen.add(low);
+            unsigned.push(c.author.login);
+          }
+        } else {
+          unlinked.push({ sha: String(c.sha || '').slice(0, 7), email: c.commit?.author?.email || 'unknown' });
+        }
+      }
+
+      const passed = unsigned.length === 0 && unlinked.length === 0;
+      const lines = [MARKER];
+      if (passed) {
+        lines.push(`Thank you! All contributors on this PR have signed the [CLA](${DOC_URL}).`);
+      } else {
+        lines.push(`Please review and sign the [Contributor License Agreement](${DOC_URL}) before this PR can be merged.`);
+        if (unsigned.length) lines.push('', `Unsigned contributors: ${unsigned.map((u) => `@${u}`).join(', ')}`, `Reply on this PR with the exact text below to sign:\n\n> ${SIGN_PHRASE}`);
+        if (unlinked.length) lines.push('', 'Commits with emails not linked to a GitHub account:', ...unlinked.map((u) => `- \`${u.sha}\` (${u.email})`), 'Link the email in your GitHub settings (or amend the commit author) and comment `recheck`.');
+      }
+      const body = lines.join('\n');
+
+      try {
+        const comments = await ghPaginate(`/repos/${REPO}/issues/${prNum}/comments`);
+        const existing = comments.find((c) => c.user?.login === BOT_LOGIN && typeof c.body === 'string' && c.body.includes(MARKER));
+        if (existing) {
+          if (existing.body !== body) await gh('PATCH', `/repos/${REPO}/issues/comments/${existing.id}`, { body });
+        } else if (!passed || MODE === 'sign') {
+          await gh('POST', `/repos/${REPO}/issues/${prNum}/comments`, { body });
+        }
+      } catch (err) {
+        if (!(MODE === 'check' && err.status === 403)) throw err;
+      }
+      if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${body}\n`);
+
+      if (MODE === 'sign') {
+        await gh('POST', `/repos/${REPO}/statuses/${pr.head.sha}`, { state: passed ? 'success' : 'failure', context: 'CLA', description: passed ? 'All contributors signed the CLA' : 'CLA signature required', target_url: DOC_URL });
+        if (passed) {
+          try {
+            const runs = (await gh('GET', `/repos/${REPO}/actions/runs?head_sha=${pr.head.sha}&event=pull_request&per_page=20`)).data?.workflow_runs || [];
+            const failed = runs.find((r) => r.name === 'CLA' && r.conclusion === 'failure');
+            if (failed) await gh('POST', `/repos/${REPO}/actions/runs/${failed.id}/rerun`);
+          } catch {}
+        }
+      } else if (!passed) {
+        process.exitCode = 1;
+      }
+    })().catch((err) => { console.error(err); process.exit(1); });
 
 jobs:
-  cla:
-    name: CLA
+  check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Verify CLA status
-        run: |
-          node --input-type=module <<'EOF'
-          import { appendFileSync, readFileSync } from 'node:fs';
+      - name: Check CLA signatures
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLA_MODE: check
+        run: node -e "$CLA_SCRIPT"
 
-          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-          const token = process.env.GH_TOKEN;
-          const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
-          const prNumber = event.pull_request.number;
-          const signPhrase = process.env.CLA_SIGN_PHRASE.trim();
-          const docUrl = process.env.CLA_DOCUMENT_URL;
-          const sigBranch = process.env.CLA_SIGNATURES_BRANCH;
-          const sigPath = process.env.CLA_SIGNATURES_PATH;
-          const allowlist = new Set(
-            process.env.CLA_ALLOWLIST.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
-          );
-
-          const isAllowed = (login = '') => {
-            const lower = String(login).toLowerCase();
-            return !lower || allowlist.has(lower) || lower.endsWith('[bot]');
-          };
-
-          async function ghRequest(pathname, options = {}) {
-            const res = await fetch(`https://api.github.com${pathname}`, {
-              ...options,
-              headers: {
-                Accept: 'application/vnd.github+json',
-                Authorization: `token ${token}`,
-                'X-GitHub-Api-Version': '2022-11-28',
-                ...(options.headers || {}),
-              },
-            });
-            if (res.status === 404 && options.allow404) return null;
-            if (!res.ok) {
-              const body = await res.text();
-              const err = new Error(`GitHub API ${res.status} on ${pathname}: ${body}`);
-              err.status = res.status;
-              throw err;
-            }
-            return res.status === 204 ? null : res.json();
-          }
-
-          const commits = await ghRequest(`/repos/${owner}/${repo}/pulls/${prNumber}/commits?per_page=100`);
-          const contributors = new Map();
-          const prUser = event.pull_request.user;
-          if (prUser?.login && !isAllowed(prUser.login)) {
-            contributors.set(prUser.login.toLowerCase(), { name: prUser.login, id: prUser.id });
-          }
-          for (const item of commits || []) {
-            const author = item.author;
-            if (author?.login && !isAllowed(author.login)) {
-              contributors.set(author.login.toLowerCase(), { name: author.login, id: author.id });
-            }
-          }
-
-          if (contributors.size === 0) {
-            console.log('All contributors are in the CLA allowlist.');
-            process.exit(0);
-          }
-
-          const sigFile = await ghRequest(
-            `/repos/${owner}/${repo}/contents/${sigPath}?ref=${encodeURIComponent(sigBranch)}`,
-            { allow404: true },
-          );
-          const signedData = sigFile?.content
-            ? JSON.parse(Buffer.from(sigFile.content, 'base64').toString('utf8'))
-            : { signedContributors: [] };
-          const signedIds = new Set((signedData.signedContributors || []).map((c) => c.id).filter(Boolean));
-          const signedNames = new Set(
-            (signedData.signedContributors || []).map((c) => String(c.name || '').toLowerCase()).filter(Boolean),
-          );
-
-          const comments = await ghRequest(`/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100`);
-          for (const comment of comments || []) {
-            if (String(comment.body || '').trim() === signPhrase && comment.user?.login) {
-              signedIds.add(comment.user.id);
-              signedNames.add(comment.user.login.toLowerCase());
-            }
-          }
-
-          const unsigned = [...contributors.values()].filter(
-            (c) => !signedIds.has(c.id) && !signedNames.has(c.name.toLowerCase()),
-          );
-
-          const botMarker = '**CLA Assistant Lite bot**';
-          const existingBotComment = (comments || []).find((c) => String(c.body || '').includes(botMarker));
-
-          if (unsigned.length === 0) {
-            if (existingBotComment) {
-              await ghRequest(`/repos/${owner}/${repo}/issues/comments/${existingBotComment.id}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ body: `${botMarker} All contributors have signed the CLA  ✍️ ✅` }),
-              }).catch(() => {});
-            }
-            console.log('All contributors have signed the CLA.');
-            process.exit(0);
-          }
-
-          const mentions = unsigned.map((c) => `@${c.name}`).join(', ');
-          const promptBody = [
-            `${botMarker} Contributors (${mentions}) must sign our [Contributor License Agreement](${docUrl}) before this pull request can be merged.`,
-            '',
-            'Please read the CLA and reply on this pull request with the exact comment:',
-            '',
-            `    ${signPhrase}`,
-          ].join('\n');
-
-          try {
-            if (existingBotComment) {
-              await ghRequest(`/repos/${owner}/${repo}/issues/comments/${existingBotComment.id}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ body: promptBody }),
-              });
-            } else {
-              await ghRequest(`/repos/${owner}/${repo}/issues/${prNumber}/comments`, {
-                method: 'POST',
-                body: JSON.stringify({ body: promptBody }),
-              });
-            }
-          } catch (err) {
-            if (err.status !== 403) throw err;
-            console.log('Fork PR uses read-only token; skipping bot comment creation and emitting step summary.');
-          }
-
-          if (process.env.GITHUB_STEP_SUMMARY) {
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${promptBody}\n`, 'utf8');
-          }
-          console.error(`::error::Unsigned CLA contributors on PR #${prNumber}: ${unsigned.map((c) => c.name).join(', ')}. Comment "${signPhrase}" on the PR after reading ${docUrl}.`);
-          process.exit(1);
-          EOF
-
-  cla-sign:
-    name: CLA Sign
+  sign:
     if: >-
       github.event_name == 'issue_comment' &&
-      github.event.issue.pull_request != null &&
-      (github.event.comment.body == 'recheck' || contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA'))
+      github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' &&
+      (contains(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA') ||
+       contains(github.event.comment.body, 'recheck'))
     runs-on: ubuntu-latest
     permissions:
       actions: write
       contents: write
       pull-requests: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      statuses: write
     steps:
-      - name: Record CLA signature and rerun PR check
-        run: |
-          node --input-type=module <<'EOF'
-          import { readFileSync } from 'node:fs';
-
-          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-          const commentBody = String(event.comment?.body || '').trim();
-          const signPhrase = process.env.CLA_SIGN_PHRASE.trim();
-          if (commentBody !== 'recheck' && commentBody !== signPhrase) {
-            console.log('Comment does not match exact CLA command; skipping.');
-            process.exit(0);
-          }
-
-          const token = process.env.GH_TOKEN;
-          const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
-          const prNumber = event.issue.number;
-          const docUrl = process.env.CLA_DOCUMENT_URL;
-          const sigBranch = process.env.CLA_SIGNATURES_BRANCH;
-          const sigPath = process.env.CLA_SIGNATURES_PATH;
-          const allowlist = new Set(
-            process.env.CLA_ALLOWLIST.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
-          );
-          const isAllowed = (login = '') => {
-            const lower = String(login).toLowerCase();
-            return !lower || allowlist.has(lower) || lower.endsWith('[bot]');
-          };
-
-          async function ghRequest(pathname, options = {}) {
-            const res = await fetch(`https://api.github.com${pathname}`, {
-              ...options,
-              headers: {
-                Accept: 'application/vnd.github+json',
-                Authorization: `token ${token}`,
-                'X-GitHub-Api-Version': '2022-11-28',
-                ...(options.headers || {}),
-              },
-            });
-            if (res.status === 404 && options.allow404) return null;
-            if (!res.ok) {
-              const body = await res.text();
-              throw new Error(`GitHub API ${res.status} on ${pathname}: ${body}`);
-            }
-            return res.status === 204 ? null : res.json();
-          }
-
-          const [pr, commits, comments, sigFile] = await Promise.all([
-            ghRequest(`/repos/${owner}/${repo}/pulls/${prNumber}`),
-            ghRequest(`/repos/${owner}/${repo}/pulls/${prNumber}/commits?per_page=100`),
-            ghRequest(`/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100`),
-            ghRequest(
-              `/repos/${owner}/${repo}/contents/${sigPath}?ref=${encodeURIComponent(sigBranch)}`,
-              { allow404: true },
-            ),
-          ]);
-
-          const contributors = new Map();
-          if (pr.user?.login && !isAllowed(pr.user.login)) {
-            contributors.set(pr.user.login.toLowerCase(), { name: pr.user.login, id: pr.user.id });
-          }
-          for (const item of commits || []) {
-            if (item.author?.login && !isAllowed(item.author.login)) {
-              contributors.set(item.author.login.toLowerCase(), { name: item.author.login, id: item.author.id });
-            }
-          }
-
-          const claJson = sigFile?.content
-            ? JSON.parse(Buffer.from(sigFile.content, 'base64').toString('utf8'))
-            : { signedContributors: [] };
-          if (!Array.isArray(claJson.signedContributors)) claJson.signedContributors = [];
-
-          const recordedIds = new Set(claJson.signedContributors.map((c) => c.id).filter(Boolean));
-          const recordedNames = new Set(
-            claJson.signedContributors.map((c) => String(c.name || '').toLowerCase()).filter(Boolean),
-          );
-
-          const newlySigned = [];
-          for (const comment of comments || []) {
-            if (String(comment.body || '').trim() !== signPhrase || !comment.user?.login) continue;
-            const lower = comment.user.login.toLowerCase();
-            if (!contributors.has(lower)) continue;
-            if (recordedIds.has(comment.user.id) || recordedNames.has(lower)) continue;
-            recordedIds.add(comment.user.id);
-            recordedNames.add(lower);
-            newlySigned.push({
-              name: comment.user.login,
-              id: comment.user.id,
-              comment_id: comment.id,
-              created_at: comment.created_at,
-              repoId: event.repository.id,
-              pullRequestNo: prNumber,
-            });
-          }
-
-          if (newlySigned.length > 0) {
-            claJson.signedContributors.push(...newlySigned);
-            const encoded = Buffer.from(`${JSON.stringify(claJson, null, 2)}\n`, 'utf8').toString('base64');
-            await ghRequest(`/repos/${owner}/${repo}/contents/${sigPath}`, {
-              method: 'PUT',
-              body: JSON.stringify({
-                message: `chore(cla): record CLA signature for @${newlySigned.map((c) => c.name).join(', @')} in #${prNumber}`,
-                content: encoded,
-                branch: sigBranch,
-                ...(sigFile?.sha ? { sha: sigFile.sha } : {}),
-              }),
-            });
-          }
-
-          const unsigned = [...contributors.values()].filter(
-            (c) => !recordedIds.has(c.id) && !recordedNames.has(c.name.toLowerCase()),
-          );
-
-          const botMarker = '**CLA Assistant Lite bot**';
-          const existingBotComment = (comments || []).find((c) => String(c.body || '').includes(botMarker));
-          const nextBody = unsigned.length === 0
-            ? `${botMarker} All contributors have signed the CLA  ✍️ ✅`
-            : [
-                `${botMarker} Contributors (${unsigned.map((c) => `@${c.name}`).join(', ')}) must sign our [Contributor License Agreement](${docUrl}) before this pull request can be merged.`,
-                '',
-                'Please read the CLA and reply on this pull request with the exact comment:',
-                '',
-                `    ${signPhrase}`,
-              ].join('\n');
-
-          if (existingBotComment) {
-            await ghRequest(`/repos/${owner}/${repo}/issues/comments/${existingBotComment.id}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ body: nextBody }),
-            });
-          } else {
-            await ghRequest(`/repos/${owner}/${repo}/issues/${prNumber}/comments`, {
-              method: 'POST',
-              body: JSON.stringify({ body: nextBody }),
-            });
-          }
-
-          if (unsigned.length === 0) {
-            const runs = await ghRequest(
-              `/repos/${owner}/${repo}/actions/workflows/cla.yml/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=5`,
-            );
-            const failedRun = (runs?.workflow_runs || []).find((r) => r.conclusion === 'failure');
-            if (failedRun) {
-              await ghRequest(`/repos/${owner}/${repo}/actions/runs/${failedRun.id}/rerun`, {
-                method: 'POST',
-              });
-            }
-          }
-          EOF
+      - name: Record CLA signature and recheck PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLA_MODE: sign
+        run: node -e "$CLA_SCRIPT"
