@@ -1,24 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { main } from '../src/cli.mjs';
 import { buildAgentJsonlExport } from '../src/core/agent-jsonl-export.js';
 import {
   buildClinicalBrief,
+  extractConditionsSummary,
   extractLabTrends,
+  extractMedicationsSummary,
   formatClinicalBriefMarkdown,
+  formatLabTrendsMarkdownTable,
 } from '../src/core/clinical-brief.js';
+import { canonicalMedicationKey } from '../src/core/clinical-extractors.js';
 import { buildSyntheticClinicalDemoStore } from '../src/core/demo.js';
+import {
+  evaluateLabRange,
+  parseLabComponentsFromLines,
+  parseLabValueTokens,
+} from '../src/core/lab-trends.js';
 import { buildMarkdownExportDownload } from '../src/core/markdown-export.js';
 import {
   parseAgentJsonlRecords,
   readLocalClinicalRecords,
 } from '../src/core/record-exports.js';
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('buildClinicalBrief computes longitudinal lab trends, medications, visits, and prep questions in demo mode', async () => {
   const brief = await buildClinicalBrief({ demo: true });
@@ -290,4 +305,278 @@ test('buildClinicalBrief handles missing store files without creating directorie
   assert.equal(embeddedBrief.medications.length, 2);
   assert.equal(embeddedBrief.medications[0].source, 'embedded-note');
   assert.match(embeddedBrief.medications[0].name, /Lisinopril/);
+});
+
+test('parseLabComponentsFromLines supports Epic Standard range and rejects lines with embedded colons as component names', () => {
+  const lines = [
+    'Hemoglobin A1c',
+    'Standard range: 4.0 - 5.6 %',
+    'Comment: Fasting venous draw',
+    'Your value is 6.2 %',
+    'Ordered by: Alex Rivera, MD',
+    'TSH',
+    'Std range: 0.40 - 4.50 mIU/L',
+    'Your value is 1.95 mIU/L',
+  ];
+
+  const components = parseLabComponentsFromLines(lines);
+  assert.equal(components.length, 2);
+  assert.equal(components[0].name, 'Hemoglobin A1c');
+  assert.equal(components[0].referenceRange, '4.0 - 5.6 %');
+  assert.equal(components[0].value, '6.2');
+  assert.equal(components[0].units, '%');
+  assert.equal(components[1].name, 'TSH');
+  assert.equal(components[1].referenceRange, '0.40 - 4.50 mIU/L');
+  assert.equal(components[1].value, '1.95');
+
+  const trends = extractLabTrends({
+    cards: [{ id: 'epic-a1c', category: 'test-results', title: 'A1c Panel', date: '2026-04-01' }],
+    recordsById: new Map([['epic-a1c', { id: 'epic-a1c', category: 'test-results', date: '2026-04-01', rawText: lines.join('\n') }]]),
+  });
+  const a1c = trends.find((t) => t.analyte === 'Hemoglobin A1c');
+  assert.ok(a1c, 'Hemoglobin A1c must not be overwritten by Standard range: line');
+  assert.equal(a1c.referenceRange, '4.0 - 5.6 %');
+  assert.equal(a1c.outOfRange, true);
+  assert.equal(a1c.latest.flag, 'High');
+});
+
+test('lab parser supports <=/>= comparators, comma thousands, µ/*/leading-digit units, unambiguous range checks, and unit-matched deltas', () => {
+  assert.deepEqual(parseLabValueTokens('<= 0.5 mg/L'), {
+    comparator: '<=',
+    value: '0.5',
+    numericValue: 0.5,
+    units: 'mg/L',
+    flag: '',
+  });
+  assert.deepEqual(parseLabValueTokens('>= 60 mL/min'), {
+    comparator: '>=',
+    value: '60',
+    numericValue: 60,
+    units: 'mL/min',
+    flag: '',
+  });
+  assert.deepEqual(parseLabValueTokens('250,000 /uL'), {
+    comparator: '',
+    value: '250,000',
+    numericValue: 250000,
+    units: '/uL',
+    flag: '',
+  });
+  assert.deepEqual(parseLabValueTokens('1,250 pg/mL High'), {
+    comparator: '',
+    value: '1,250',
+    numericValue: 1250,
+    units: 'pg/mL',
+    flag: 'High',
+  });
+  assert.deepEqual(parseLabValueTokens('7.2 10*3/uL'), {
+    comparator: '',
+    value: '7.2',
+    numericValue: 7.2,
+    units: '10*3/uL',
+    flag: '',
+  });
+  assert.deepEqual(parseLabValueTokens('7.2 K/µL'), {
+    comparator: '',
+    value: '7.2',
+    numericValue: 7.2,
+    units: 'K/µL',
+    flag: '',
+  });
+
+  assert.deepEqual(evaluateLabRange({ numericValue: 5, comparator: '<', referenceRange: '30 - 400 ng/mL' }), { flag: 'Low', outOfRange: true });
+  assert.deepEqual(evaluateLabRange({ numericValue: 50, comparator: '<', referenceRange: '30 - 400 ng/mL' }), { flag: '', outOfRange: false });
+  assert.deepEqual(evaluateLabRange({ numericValue: 60, comparator: '>=', referenceRange: '>= 60 mL/min' }), { flag: '', outOfRange: false });
+  assert.deepEqual(evaluateLabRange({ numericValue: 60, comparator: '<', referenceRange: '>= 60 mL/min' }), { flag: 'Low', outOfRange: true });
+  assert.deepEqual(evaluateLabRange({ numericValue: 0.5, comparator: '<=', referenceRange: '< 3.0 mg/L' }), { flag: '', outOfRange: false });
+  assert.deepEqual(evaluateLabRange({ numericValue: 400, comparator: '>', referenceRange: '30 - 400 ng/mL' }), { flag: 'High', outOfRange: true });
+
+  const cards = [
+    { id: 'lab-1', category: 'test-results', title: 'CBC + Metabolic', date: '2026-01-10' },
+    { id: 'lab-2', category: 'test-results', title: 'CBC + Metabolic', date: '2026-04-10' },
+  ];
+  const recordsById = new Map([
+    ['lab-1', {
+      id: 'lab-1',
+      category: 'test-results',
+      date: '2026-01-10',
+      rawText: [
+        'Platelets 250,000 /uL 150,000 - 450,000 /uL',
+        'Vitamin B12 1,250 pg/mL 200 - 900 pg/mL',
+        'WBC 7.2 10*3/uL 4.0 - 11.0 10*3/uL',
+        'Neutrophils 4.1 K/µL 1.8 - 7.7 K/µL',
+        'Ferritin < 5 ng/mL 30 - 400 ng/mL',
+        'eGFR >= 60 mL/min >= 60 mL/min',
+        'Glucose 100 mg/dL 70 - 99 mg/dL',
+      ].join('\n'),
+    }],
+    ['lab-2', {
+      id: 'lab-2',
+      category: 'test-results',
+      date: '2026-04-10',
+      rawText: [
+        'Platelets 310,000 /uL 150,000 - 450,000 /uL',
+        'WBC 8.5 10*3/µL 4.0 - 11.0 10*3/µL',
+        'Glucose 5.5 mmol/L 3.9 - 5.5 mmol/L',
+      ].join('\n'),
+    }],
+  ]);
+
+  const trends = extractLabTrends({ cards, recordsById });
+
+  const platelets = trends.find((t) => t.analyte === 'Platelets');
+  assert.equal(platelets.first.numericValue, 250000);
+  assert.equal(platelets.latest.numericValue, 310000);
+  assert.equal(platelets.deltaFromPrevious, 60000);
+  assert.equal(platelets.outOfRange, false);
+
+  const b12 = trends.find((t) => t.analyte === 'Vitamin B12');
+  assert.equal(b12.latest.numericValue, 1250);
+  assert.equal(b12.latest.flag, 'High');
+  assert.equal(b12.outOfRange, true);
+
+  const wbc = trends.find((t) => t.analyte === 'WBC');
+  assert.equal(wbc.deltaFromPrevious, 1.3);
+  assert.equal(wbc.direction, 'rising');
+  assert.equal(wbc.arrow, '↑');
+
+  const neut = trends.find((t) => t.analyte === 'Neutrophils');
+  assert.equal(neut.units, 'K/µL');
+  assert.equal(neut.outOfRange, false);
+
+  const ferritin = trends.find((t) => t.analyte === 'Ferritin');
+  assert.equal(ferritin.latest.value, '<5');
+  assert.equal(ferritin.latest.flag, 'Low');
+  assert.equal(ferritin.outOfRange, true);
+
+  const egfr = trends.find((t) => t.analyte === 'eGFR');
+  assert.equal(egfr.latest.value, '>=60');
+  assert.equal(egfr.outOfRange, false);
+
+  const glucose = trends.find((t) => t.analyte === 'Glucose');
+  assert.equal(glucose.deltaFromPrevious, null, 'mg/dL vs mmol/L must not compute a bogus numeric delta');
+  assert.equal(glucose.deltaFromFirst, null);
+  assert.equal(glucose.formattedDelta, '—');
+  assert.equal(glucose.direction, 'changed');
+  assert.equal(glucose.arrow, '↔');
+
+  const table = formatLabTrendsMarkdownTable([glucose]);
+  assert.match(table, /5\.5 mmol\/L \(2026-04-10\)/);
+  assert.match(table, /100 mg\/dL \(2026-01-10\)/);
+});
+
+test('extractConditionsSummary parses health-summary problem sections only and skips Allergies, Immunizations, and Medications', () => {
+  const cards = [
+    { id: 'hs-1', category: 'health-summary', title: 'Health Summary', date: '2026-05-01' },
+    { id: 'hs-allergies', category: 'health-summary', title: 'Allergies', date: '2026-05-01' },
+    { id: 'hs-vax', category: 'health-summary', title: 'Immunizations', date: '2026-05-01' },
+  ];
+  const recordsById = new Map([
+    ['hs-1', {
+      id: 'hs-1',
+      category: 'health-summary',
+      title: 'Health Summary',
+      date: '2026-05-01',
+      rawText: [
+        'Health Summary',
+        'Current Health Issues',
+        '- Essential hypertension (Noted Jan 5, 2024)',
+        '- Mild persistent asthma',
+        'Allergies',
+        '- Penicillin (Hives)',
+        '- Peanuts (Anaphylaxis)',
+        'Immunizations',
+        '- Influenza vaccine (Oct 2025)',
+        'Vaccines',
+        '- COVID-19 mRNA vaccine (Sep 2025)',
+        'Medications',
+        '- Albuterol 90 mcg inhaler',
+        '- Lisinopril 10 mg tablet',
+        'Active Problems',
+        '- Seasonal allergic rhinitis',
+      ].join('\n'),
+    }],
+    ['hs-allergies', {
+      id: 'hs-allergies',
+      category: 'health-summary',
+      title: 'Allergies',
+      date: '2026-05-01',
+      rawText: 'Allergies\n- Sulfa drugs (Rash)',
+    }],
+    ['hs-vax', {
+      id: 'hs-vax',
+      category: 'health-summary',
+      title: 'Immunizations',
+      date: '2026-05-01',
+      rawText: 'Immunizations\n- Tdap booster (2023)',
+    }],
+  ]);
+
+  const conditions = extractConditionsSummary({ cards, recordsById });
+  const names = conditions.map((c) => c.name);
+  assert.deepEqual(names, [
+    'Essential hypertension (Noted Jan 5, 2024)',
+    'Mild persistent asthma',
+    'Seasonal allergic rhinitis',
+  ]);
+});
+
+test('extractMedicationsSummary avoids resurrecting discontinued meds via note fallback or dose/form differences', () => {
+  assert.equal(canonicalMedicationKey('Atorvastatin 20 MG Oral Tablet'), 'atorvastatin');
+  assert.equal(canonicalMedicationKey('Atorvastatin 40 mg daily'), 'atorvastatin');
+  assert.equal(canonicalMedicationKey('Metformin HCl 500 MG Extended-Release Tablet'), 'metformin');
+  assert.equal(canonicalMedicationKey('Metformin ER 1000 mg twice daily'), 'metformin');
+
+  const cards = [
+    { id: 'med-disc', category: 'medications', title: 'Atorvastatin 20 MG Oral Tablet', date: '2026-02-01' },
+    { id: 'med-old-active', category: 'medications', title: 'Atorvastatin 10 mg oral tablet', date: '2025-06-01' },
+    { id: 'visit-1', category: 'visits', title: 'Clinic Note', date: '2025-11-01' },
+  ];
+  const recordsById = new Map([
+    ['med-disc', {
+      id: 'med-disc',
+      category: 'medications',
+      title: 'Atorvastatin 20 MG Oral Tablet',
+      date: '2026-02-01',
+      rawText: 'Atorvastatin 20 MG Oral Tablet\nCommonly known as: Lipitor\nDiscontinued Feb 1, 2026 due to myalgia.',
+    }],
+    ['med-old-active', {
+      id: 'med-old-active',
+      category: 'medications',
+      title: 'Atorvastatin 10 mg oral tablet',
+      date: '2025-06-01',
+      rawText: 'Atorvastatin 10 mg oral tablet\nTake 1 tablet by mouth daily.',
+    }],
+    ['visit-1', {
+      id: 'visit-1',
+      category: 'visits',
+      title: 'Clinic Note',
+      date: '2025-11-01',
+      clinicalText: 'Active Medications: Atorvastatin 20 mg daily; Lipitor 20 mg daily; Lisinopril 10 mg daily',
+    }],
+  ]);
+
+  const activeOnlyMeds = extractMedicationsSummary({ cards, recordsById, activeOnly: true });
+  assert.deepEqual(activeOnlyMeds, [], 'must not resurrect discontinued meds or fall back to visits when medications records exist');
+
+  const allMeds = extractMedicationsSummary({ cards, recordsById, activeOnly: false });
+  assert.equal(allMeds.length, 1);
+  assert.equal(allMeds[0].status, 'discontinued');
+  assert.equal(allMeds[0].recordId, 'med-disc');
+});
+
+test('demo --days date range is UTC-deterministic across UTC+12..+14 timezones', async () => {
+  for (const tz of ['Pacific/Kiritimati', 'Pacific/Auckland', 'Pacific/Fiji']) {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [path.join(REPO_ROOT, 'src', 'cli.mjs'), 'brief', '--demo', '--days', '100', '--format', 'json'],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, TZ: tz },
+      },
+    );
+    const brief = JSON.parse(stdout);
+    assert.equal(brief.scope.startDate, '2025-10-08', `startDate under ${tz}`);
+    assert.equal(brief.scope.endDate, '2026-01-15', `endDate under ${tz}`);
+  }
 });

@@ -7,23 +7,31 @@ function toDateOnly(date) {
   return `${year}-${month}-${day}`;
 }
 
+function toDateOnlyUtc(date) {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function getRecentClinicalDateRange({
   days = 3,
   startDate = '',
   endDate = '',
   all = false,
   now = new Date(),
+  utc = false,
 } = {}) {
   if (all) return { startDate: '', endDate: '' };
   const daysNumber = Number(days);
   if (!Number.isFinite(daysNumber) || daysNumber < 1) {
     throw new Error('days must be a positive number.');
   }
-  const rangeEnd = endDate || toDateOnly(now);
+  const rangeEnd = endDate || (utc ? toDateOnlyUtc(now) : toDateOnly(now));
   const rangeStart = startDate || (() => {
-    const date = new Date(`${rangeEnd}T12:00:00`);
-    date.setDate(date.getDate() - Math.floor(daysNumber) + 1);
-    return toDateOnly(date);
+    const date = new Date(`${rangeEnd}T12:00:00Z`);
+    date.setUTCDate(date.getUTCDate() - Math.floor(daysNumber) + 1);
+    return toDateOnlyUtc(date);
   })();
   return { startDate: rangeStart, endDate: rangeEnd };
 }

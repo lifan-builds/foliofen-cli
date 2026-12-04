@@ -8,11 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { initLiveHarness } from '../scripts/init-live-harness.mjs';
 import { validateLiveHarness } from '../scripts/validate-live-harness.mjs';
 import { launchLiveHarness, waitForBrowserDisconnect } from '../scripts/launch-live-harness.mjs';
-import { filterCardsByRecordDateRange } from './core/markdown-export.js';
-import {
-  filterRecordCards,
-  readStoredRecords,
-} from './core/record-exports.js';
+import { loadScopedClinicalRecords } from './core/record-exports.js';
 import { inspectAgentJsonlExportFile } from './core/export-inspect.js';
 import { runAgentExportWorkflow } from './core/agent-export-workflow.js';
 import { normalizeSyncCategories } from './core/sync-route-classifier.js';
@@ -330,35 +326,21 @@ async function commandSync(options) {
   });
 }
 
-async function getFilteredRecords(options) {
-  const { cards, records, syncMetadata } = await readStoredRecords({
+async function commandRecords(subcommand, options) {
+  const { cards, records, recordsById } = await loadScopedClinicalRecords({
     storePath: options.storePath,
-  });
-  const filtered = filterRecordCards({
-    cards,
-    records,
     patient: options.patient,
     patientLabelExact: options.patientLabelExact,
     patientKey: options.patientKey,
     sourceHost: options.sourceHost,
     category: options.category,
     query: options.query,
+    days: options.days,
+    startDate: options.startDate,
+    endDate: options.endDate,
   });
-  if (options.startDate || options.endDate) {
-    filtered.cards = filterCardsByRecordDateRange(filtered.cards, filtered.recordsById, {
-      startDate: options.startDate,
-      endDate: options.endDate,
-    });
-    filtered.totalMatchingCount = filtered.cards.length;
-  }
-  return { cards, records, syncMetadata, filtered };
-}
-
-async function commandRecords(subcommand, options) {
-  const { records, filtered } = await getFilteredRecords(options);
   if (subcommand === 'list') {
-    const recordsById = filtered.recordsById;
-    const rows = filtered.cards.map((card) => ({
+    const rows = cards.map((card) => ({
       id: card.id,
       patient: card.patient?.label || '',
       category: card.category || '',

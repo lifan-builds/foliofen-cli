@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
+import { parseLabComponentsFromLines } from './lab-trends.js';
 import {
     createRecordBrowserState,
     getRecordDisplayText,
@@ -246,10 +247,11 @@ function formatTestResultData(record = {}, card = {}) {
     if (resultedDate) metadata.push(`- Result date: ${formatInlineText(resultedDate)}`);
     if (record.sourceUrl || card.sourceUrl) metadata.push(`- Source: ${formatInlineText(record.sourceUrl || card.sourceUrl)}`);
 
-    const components = parseTestResultComponents(lines);
+    const components = parseLabComponentsFromLines(lines);
     const componentLines = components.flatMap((component) => {
+        const displayValue = component.comparator ? `${component.comparator}${component.value}` : component.value;
         const parts = [
-            component.value ? `value ${component.value}` : '',
+            displayValue ? `value ${displayValue}` : '',
             component.units ? component.units : '',
             component.referenceRange ? `reference ${component.referenceRange}` : '',
             component.flag ? `flag ${component.flag}` : '',
@@ -291,80 +293,6 @@ function getTestResultGroupKey(card = {}, record = {}, dayKey = '') {
         || record.patient?.name
         || 'unknown-patient';
     return `${patientKey}::${dayKey}`;
-}
-
-function parseTestResultComponents(lines = []) {
-    const components = [];
-    let current = null;
-    const commit = () => {
-        if (current?.name && (current.value || current.referenceRange || current.flag)) {
-            components.push(current);
-        }
-        current = null;
-    };
-
-    for (const line of lines) {
-        if (isTestResultMetadataLine(line)) continue;
-        const reference = line.match(/^(?:normal range|normal value|reference range)\s*:?\s*(.+)$/i);
-        if (reference) {
-            if (current) current.referenceRange = reference[1].trim();
-            continue;
-        }
-
-        const labeledValue = line.match(/^(?:your value(?: is)?|value(?: is)?)\s*:?\s*(.+)$/i);
-        if (labeledValue) {
-            if (current) Object.assign(current, parseValueUnitsAndFlag(labeledValue[1]));
-            continue;
-        }
-
-        const inline = line.match(/^(.+?)\s+(?:your\s+)?value(?:\s+is)?\s*:?\s*(.+)$/i);
-        if (inline) {
-            commit();
-            current = { name: inline[1].trim(), ...parseValueUnitsAndFlag(inline[2]) };
-            continue;
-        }
-
-        if (isLikelyComponentName(line)) {
-            commit();
-            current = { name: line };
-        }
-    }
-    commit();
-
-    return components;
-}
-
-function isTestResultMetadataLine(line = '') {
-    return /^(?:final result|results?|test results?|lab|procedure|imaging|collected|collected on|collection date|resulted|resulted on|result date)\b/i
-        .test(line)
-        || Boolean(line.match(/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+\d{4}\b/i));
-}
-
-function isLikelyComponentName(line = '') {
-    if (!/[A-Za-z]/.test(line)) return false;
-    if (line.length > 120) return false;
-    if (/^(?:normal|abnormal|high|low|positive|negative|detected|not detected)$/i.test(line)) return false;
-    if (/\b(?:value|range|collected|resulted)\b/i.test(line)) return false;
-    return true;
-}
-
-function parseValueUnitsAndFlag(valueText = '') {
-    const flagMatch = valueText.match(/\b(High|Low|Abnormal|Normal|Positive|Negative|Detected|Not detected)\b/i);
-    const flag = flagMatch ? normalizeFlag(flagMatch[1]) : '';
-    const withoutFlag = flagMatch
-        ? valueText.replace(flagMatch[0], '').trim()
-        : valueText.trim();
-    const valueMatch = withoutFlag.match(/^([<>]?\s*[-+]?\d+(?:\.\d+)?|[A-Za-z][A-Za-z ]{1,40})(?:\s*([A-Za-z%/][A-Za-z0-9%/.\- ]{0,24}))?$/);
-    if (!valueMatch) return { value: withoutFlag, units: '', flag };
-    return {
-        value: valueMatch[1].replace(/\s+/g, ' ').trim(),
-        units: (valueMatch[2] || '').trim(),
-        flag,
-    };
-}
-
-function normalizeFlag(flag = '') {
-    return flag.toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function formatFilters(filters = {}) {

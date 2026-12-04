@@ -232,3 +232,37 @@ test('buildDateRangeMarkdownExportDownload exports records in an explicit clinic
   assert.doesNotMatch(exportDownload.content, /Before Range/);
   assert.doesNotMatch(exportDownload.content, /After Range/);
 });
+
+test('buildMarkdownExportDownload uses shared lab parser for Epic Standard range and comma-formatted values', () => {
+  const exportDownload = buildMarkdownExportDownload({
+    generatedAt: '2026-05-15T18:30:00.000Z',
+    cards: [
+      {
+        id: 'epic-lab',
+        patient: { key: 'patient-one', label: 'Patient One' },
+        category: 'test-results',
+        recordType: 'test-result',
+        title: 'A1c and Platelets',
+        date: '2026-05-14',
+      },
+    ],
+    records: [
+      {
+        id: 'epic-lab',
+        category: 'test-results',
+        rawText: [
+          'Hemoglobin A1c',
+          'Standard range: 4.0 - 5.6 %',
+          'Comment: Fasting draw',
+          'Your value is 6.2 % High',
+          'Platelets 250,000 /uL 150,000 - 450,000 /uL',
+        ].join('\n'),
+      },
+    ],
+  });
+
+  assert.match(exportDownload.content, /- Hemoglobin A1c: value 6\.2; %; reference 4\.0 - 5\.6 %; flag High/);
+  assert.match(exportDownload.content, /- Platelets: value 250,000; \/uL; reference 150,000 - 450,000 \/uL/);
+  assert.doesNotMatch(exportDownload.content, /- Standard range:/);
+  assert.doesNotMatch(exportDownload.content, /- Comment:/);
+});
