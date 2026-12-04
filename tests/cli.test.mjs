@@ -40,6 +40,8 @@ test('CLI help advertises agent-facing commands', async () => {
 
   assert.match(output, /browser start/);
   assert.match(output, /browser ensure/);
+  assert.match(output, /brief \[--format md\|json\]/);
+  assert.match(output, /mcp \[--demo\]/);
   assert.match(output, /sync \[--login\]/);
   assert.match(output, /--seed-url URL/);
   assert.match(output, /records list/);
@@ -55,7 +57,7 @@ test('CLI help advertises agent-facing commands', async () => {
 });
 
 test('command-group help exits successfully before accessing the store', () => {
-  for (const [group, help] of [['records', 'help'], ['browser', '--help'], ['export', '-h']]) {
+  for (const [group, help] of [['records', 'help'], ['browser', '--help'], ['export', '-h'], ['brief', '--help'], ['mcp', 'help']]) {
     const output = execFileSync(process.execPath, ['src/cli.mjs', group, help, '--store', process.execPath], { encoding: 'utf8' });
     assert.match(output, /^Usage:/);
   }

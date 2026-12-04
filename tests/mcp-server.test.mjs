@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  createFoliofenMcpServer,
+  MCP_ATTRIBUTION,
+  runStdioMcpServer,
+} from '../src/core/mcp-server.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI_PATH = path.join(REPO_ROOT, 'src', 'cli.mjs');
+
+function runMcpChildRoundTrip(args, messages, { framing = 'newline' } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, 'mcp', ...args], {
+      cwd: REPO_ROOT,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      resolve({
+        code,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      });
+    });
+
+    for (const msg of messages) {
+      const json = typeof msg === 'string' ? msg : JSON.stringify(msg);
+      if (framing === 'content-length') {
+        const len = Buffer.byteLength(json, 'utf8');
+        child.stdin.write(`Content-Length: ${len}\r\n\r\n${json}`);
+      } else {
+        child.stdin.write(`${json}\n`);
+      }
+    }
+    child.stdin.end();
+  });
+}
+
+test('CLI mcp --demo completes full JSON-RPC 2.0 stdio protocol round-trip across all read-only tools and resources', async () => {
+  const requests = [
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'mcp-roundtrip-test', version: '1.0.0' },
+      },
+    },
+    {
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    },
+    {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'ping',
+    },
+    {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/list',
+    },
+    {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'list_records', arguments: { category: 'test-results' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'search_records', arguments: { query: 'atorvastatin' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'get_record', arguments: { id: 'synthetic-visit-2026-01-14' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'get_lab_trends', arguments: { onlyOutOfRange: true } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'list_medications', arguments: { activeOnly: true } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: { name: 'list_visits', arguments: { limit: 5 } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'get_visit_prep_brief', arguments: { format: 'md' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'resources/list',
+    },
+    {
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'resources/read',
+      params: { uri: 'foliofen://brief/markdown' },
+    },
+  ];
+
+  const { code, stdout, stderr } = await runMcpChildRoundTrip(['--demo'], requests);
+  assert.equal(code, 0);
+  assert.equal(stderr, '', 'mcp stdio server must not write update notices or noise to stderr');
+
+  const responses = stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(responses.length, 12, 'notifications must not produce responses');
+  assert.deepEqual(responses.map((r) => r.id), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+  const init = responses[0].result;
+  assert.equal(init.protocolVersion, '2025-06-18');
+  assert.equal(init.serverInfo.name, 'foliofen-cli');
+  assert.equal(init.serverInfo.attribution, MCP_ATTRIBUTION);
+  assert.match(init.instructions, /Based on Foliofen CLI by lifan-builds/);
+
+  const tools = responses[2].result.tools;
+  assert.deepEqual(tools.map((t) => t.name), [
+    'list_records',
+    'search_records',
+    'get_record',
+    'get_lab_trends',
+    'list_medications',
+    'list_visits',
+    'get_visit_prep_brief',
+  ]);
+  for (const tool of tools) {
+    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.equal(tool.annotations.destructiveHint, false);
+    assert.equal(tool.annotations.openWorldHint, false);
+    assert.equal(Object.prototype.hasOwnProperty.call(tool.inputSchema.properties, 'storePath'), false, `${tool.name} must not accept arbitrary storePath overrides`);
+  }
+
+  assert.equal(responses[3].result.structuredContent.totalMatching, 3);
+  assert.ok(responses[4].result.structuredContent.totalMatching >= 1);
+  assert.match(responses[4].result.structuredContent.matches[0].excerpt, /atorvastatin/i);
+  assert.equal(responses[5].result.structuredContent.id, 'synthetic-visit-2026-01-14');
+  assert.equal(responses[6].result.structuredContent.count, 2);
+  assert.equal(responses[7].result.structuredContent.count, 2);
+  assert.equal(responses[8].result.structuredContent.count, 2);
+  assert.match(responses[9].result.content[0].text, /^# Foliofen Clinical Brief/);
+  assert.equal(responses[10].result.resources.length, 2);
+  assert.match(responses[11].result.contents[0].text, /Longitudinal Lab Trends/);
+});
+
+test('MCP server enforces startup --demo and --patient-label-exact locks and never mutates local store files', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'foliofen-mcp-isolation-'));
+  const storePath = path.join(dir, 'store.json');
+  const rawStore = `${JSON.stringify({
+    version: 1,
+    records: [
+      {
+        id: 'alice-lab',
+        patient: { key: 'alice', label: 'Alice Demo' },
+        category: 'test-results',
+        recordType: 'test-result',
+        title: 'Hemoglobin',
+        date: '2026-04-01',
+        rawText: 'Hemoglobin\nNormal range: 12.0 - 16.0 g/dL\nYour value is 13.4 g/dL',
+        sourceUrl: 'https://mychart.example.org/results/alice',
+      },
+      {
+        id: 'bob-secret-lab',
+        patient: { key: 'bob', label: 'Bob Secret' },
+        category: 'test-results',
+        recordType: 'test-result',
+        title: 'Glucose',
+        date: '2026-04-01',
+        rawText: 'Glucose\nNormal range: 70 - 99 mg/dL\nYour value is 145 mg/dL High',
+        sourceUrl: 'https://mychart.example.org/results/bob',
+      },
+    ],
+    indexCards: [],
+  }, null, 2)}\n`;
+  await writeFile(storePath, rawStore, 'utf8');
+
+  const demoLocked = createFoliofenMcpServer({ storePath, demo: true });
+  const demoResp = await demoLocked.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'list_records', arguments: { demo: false } },
+  });
+  assert.equal(demoResp.result.structuredContent.demo, true, '--demo server must ignore demo:false override');
+  assert.equal(
+    demoResp.result.structuredContent.records.some((r) => r.id === 'alice-lab' || r.id === 'bob-secret-lab'),
+    false,
+  );
+
+  const { code, stdout } = await runMcpChildRoundTrip(
+    ['--store', storePath, '--patient-label-exact', 'Alice Demo'],
+    [
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'list_records', arguments: { patientLabelExact: 'Bob Secret' } },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'get_record', arguments: { id: 'bob-secret-lab' } },
+      },
+    ],
+  );
+
+  assert.equal(code, 0);
+  const [listReply, getReply] = stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(listReply.result.structuredContent.records.map((r) => r.id), ['alice-lab']);
+  assert.equal(getReply.result.isError, true, 'locked patient scope must block reading other patients by ID');
+
+  assert.equal(await readFile(storePath, 'utf8'), rawStore, 'store file must remain untouched');
+  assert.deepEqual(await readdir(dir), ['store.json'], 'no temporary or sidecar files may be created');
+});
+
+test('runStdioMcpServer supports Content-Length framing, multi-byte UTF-8 splits, batches, and JSON-RPC error codes', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const writtenChunks = [];
+  output.on('data', (chunk) => writtenChunks.push(Buffer.from(chunk)));
+
+  const serverPromise = runStdioMcpServer({ input, output, demo: true });
+
+  const clRequest = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'cl-1',
+    method: 'tools/call',
+    params: { name: 'get_lab_trends', arguments: { analyte: 'TSH', format: 'md' } },
+  });
+  const clFrame = Buffer.from(`Content-Length: ${Buffer.byteLength(clRequest, 'utf8')}\r\n\r\n${clRequest}`, 'utf8');
+  input.write(clFrame.subarray(0, 7));
+  input.write(clFrame.subarray(7, 29));
+  input.write(clFrame.subarray(29));
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const batchAndErrors = [
+    '{not-valid-json',
+    JSON.stringify({ jsonrpc: '1.0', id: 'bad-ver', method: 'ping' }),
+    JSON.stringify({ jsonrpc: '2.0', id: 'no-method', method: 'unknown/method' }),
+    JSON.stringify({ jsonrpc: '2.0', id: 'bad-tool', method: 'tools/call', params: { name: 'delete_records' } }),
+    JSON.stringify([
+      { jsonrpc: '2.0', id: 'b1', method: 'ping' },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 'b2', method: 'resources/read', params: { uri: 'foliofen://unknown' } },
+    ]),
+  ];
+  for (const line of batchAndErrors) {
+    input.write(`${line}\n`);
+  }
+  input.end();
+
+  await serverPromise;
+
+  const rawOutput = Buffer.concat(writtenChunks).toString('utf8');
+  assert.match(rawOutput, /^Content-Length: \d+\r\n\r\n/);
+
+  const headerEnd = rawOutput.indexOf('\r\n\r\n');
+  const declaredBytes = Number(rawOutput.slice(0, headerEnd).match(/Content-Length:\s*(\d+)/)[1]);
+  const bodyBuffer = Buffer.from(rawOutput.slice(headerEnd + 4), 'utf8');
+  const firstJson = bodyBuffer.subarray(0, declaredBytes).toString('utf8');
+  const firstParsed = JSON.parse(firstJson);
+  assert.equal(firstParsed.id, 'cl-1');
+  assert.match(firstParsed.result.content[0].text, /↑ rising/);
+
+  const remainingLines = bodyBuffer.subarray(declaredBytes).toString('utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(remainingLines[0].error.code, -32700);
+  assert.equal(remainingLines[1].error.code, -32600);
+  assert.equal(remainingLines[2].error.code, -32601);
+  assert.equal(remainingLines[3].error.code, -32602);
+  assert.equal(Array.isArray(remainingLines[4]), true);
+  assert.equal(remainingLines[4].length, 2);
+  assert.equal(remainingLines[4][0].id, 'b1');
+  assert.equal(remainingLines[4][1].error.code, -32602);
+});
+
+test('CLI mcp serves exported JSONL files directly and leaves missing stores untouched', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'foliofen-mcp-jsonl-'));
+  const jsonlPath = path.join(dir, 'exported.jsonl');
+  const lines = [
+    { type: 'manifest', schemaVersion: 1, generatedAt: '2026-09-01T10:00:00.000Z', recordCount: 1, chunkCount: 1 },
+    {
+      type: 'record',
+      recordId: 'jsonl-lab-1',
+      patient: { key: 'pat-1', label: 'Synthetic JSONL Patient' },
+      category: 'test-results',
+      recordType: 'test-result',
+      title: 'Ferritin',
+      date: '2026-09-01',
+      dateIso: '2026-09-01',
+      sourceUrl: 'https://mychart.example.org/results/ferritin',
+    },
+    {
+      type: 'chunk',
+      chunkId: 'jsonl-lab-1:chunk:0001',
+      recordId: 'jsonl-lab-1',
+      chunkIndex: 0,
+      chunkCount: 1,
+      text: 'Ferritin\nNormal range: 30 - 400 ng/mL\nYour value is 18 ng/mL Low',
+      charStart: 0,
+      charEnd: 65,
+    },
+  ];
+  await writeFile(jsonlPath, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, 'utf8');
+
+  const { code, stdout } = await runMcpChildRoundTrip(
+    ['--store', jsonlPath],
+    [
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_lab_trends', arguments: {} },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'get_visit_prep_brief', arguments: { format: 'json' } },
+      },
+    ],
+  );
+  assert.equal(code, 0);
+  const [trendsResp, briefResp] = stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(trendsResp.result.structuredContent.labTrends[0].analyte, 'Ferritin');
+  assert.equal(trendsResp.result.structuredContent.labTrends[0].latest.flag, 'Low');
+  assert.equal(briefResp.result.structuredContent.scope.sourceFormat, 'jsonl-export');
+});

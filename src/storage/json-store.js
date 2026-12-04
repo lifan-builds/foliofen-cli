@@ -282,6 +282,36 @@ export class JsonMedicalStore {
     });
   }
 
+  extractNormalizedRecordsReadOnly(rawStore = {}) {
+    const store = this.normalizeStore(rawStore);
+    const { recordIds, indexCardIds } = getInvalidStoredDataCleanupIds(store.records, store.indexCards);
+    const recordIdSet = new Set(recordIds);
+    const indexCardIdSet = new Set(indexCardIds);
+    const validRecords = store.records.filter((record) => !recordIdSet.has(record.id));
+    const validCards = store.indexCards.filter((card) => !indexCardIdSet.has(card.id));
+    const missingIndexRecords = getRecordsWithoutIndexCards(validRecords, validCards, []);
+    const normalizedRecords = validRecords.map((record) => this.normalizeRecord(record));
+    const augmentedRecords = augmentRecordsWithDerivedTestResults(normalizedRecords);
+    const normalizedCards = [
+      ...validCards.map((card) => this.normalizeIndexCard(card)),
+      ...missingIndexRecords.map((record) => this.createIndexCard(this.normalizeRecord(record))),
+    ];
+    const existingCardIds = new Set(normalizedCards.map((card) => card.id).filter(Boolean));
+    const derivedCards = augmentedRecords
+      .filter((record) => record.category === 'test-results' && !existingCardIds.has(record.id))
+      .map((record) => this.createIndexCard(record));
+    return {
+      cards: [...normalizedCards, ...derivedCards],
+      records: augmentedRecords,
+      syncMetadata: store.syncMetadata,
+    };
+  }
+
+  async readRecordsReadOnly() {
+    const store = await this.readStore();
+    return this.extractNormalizedRecordsReadOnly(store);
+  }
+
   async getAllRecords() {
     await this.cleanupInvalidStoredData();
     const store = await this.readStore();

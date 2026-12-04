@@ -35,6 +35,12 @@ import {
 import { loadEnvironmentFile } from './core/env.js';
 import { formatSyntheticDemo } from './core/demo.js';
 import {
+  buildClinicalBrief,
+  formatClinicalBriefMarkdown,
+} from './core/clinical-brief.js';
+import { runStdioMcpServer } from './core/mcp-server.js';
+import { writePrivateFile } from './core/private-files.js';
+import {
   getUpdateStatus,
   isUpdateCheckDisabled,
   markUpdateNotified,
@@ -49,6 +55,8 @@ function usage() {
   foliofen-cli demo
   foliofen-cli --version
   foliofen-cli update [--check] [--json]
+  foliofen-cli brief [--format md|json] [--days N|--start-date YYYY-MM-DD --end-date YYYY-MM-DD] [--demo] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--output PATH] [--store PATH] [--data-dir PATH]
+  foliofen-cli mcp [--demo] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--store PATH] [--data-dir PATH]
   foliofen-cli browser start [--visible|--headless] [--profile PATH] [--data-dir PATH] [--url URL]
   foliofen-cli browser check
   foliofen-cli browser validate
@@ -118,6 +126,8 @@ function parseOptions(argv) {
     else if (arg === '--validate') options.validate = true;
     else if (arg === '--wait') options.wait = true;
     else if (arg === '--id') options.id = next();
+    else if (arg === '--demo') options.demo = true;
+    else if (arg === '--format') options.format = next();
     else if (!arg.startsWith('-')) {
       if (!options._) options._ = [];
       options._.push(arg);
@@ -552,6 +562,51 @@ async function commandUpdate(options = {}) {
   return result;
 }
 
+async function commandBrief(options = {}) {
+  const rawFormat = options.format
+    ? String(options.format).trim().toLowerCase()
+    : (options.json ? 'json' : 'md');
+  if (!['md', 'markdown', 'json'].includes(rawFormat)) {
+    throw new Error(`Unsupported brief format: ${options.format}. Expected md or json.`);
+  }
+  const format = rawFormat === 'json' ? 'json' : 'md';
+  const brief = await buildClinicalBrief({
+    ...options,
+    storePath: options.storePath || options.input,
+  });
+  const content = format === 'json'
+    ? `${JSON.stringify(brief, null, 2)}\n`
+    : formatClinicalBriefMarkdown(brief);
+
+  if (options.output) {
+    await writePrivateFile(options.output, content, 'utf8');
+    if (options.jsonSummary) {
+      console.log(JSON.stringify({
+        outputPath: '[private output path]',
+        format,
+        recordCount: brief.scope.totalMatchingRecords,
+        labTrendCount: brief.labTrends.length,
+        medicationCount: brief.medications.length,
+        visitCount: brief.visits.length,
+        questionCount: brief.visitPrepQuestions.length,
+      }, null, 2));
+      return brief;
+    }
+    console.log(`Wrote ${format.toUpperCase()} clinical brief (${brief.scope.totalMatchingRecords} record(s)) to ${options.output}`);
+    return brief;
+  }
+
+  process.stdout.write(content);
+  return brief;
+}
+
+async function commandMcp(options = {}) {
+  return runStdioMcpServer({
+    ...options,
+    storePath: options.storePath || options.input,
+  });
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const [command, subcommand, ...rest] = argv;
   if (command === '--version' || command === '-v') {
@@ -578,6 +633,38 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     return commandUpdate(updateOptions);
+  }
+  if (command === 'brief') {
+    if (['help', '--help', '-h'].includes(subcommand)) {
+      process.stdout.write(usage());
+      return;
+    }
+    const briefOptions = parseOptions([subcommand, ...rest].filter(Boolean));
+    if (briefOptions.help) {
+      process.stdout.write(usage());
+      return;
+    }
+    if (!briefOptions.demo) applyRuntimePathDefaults(briefOptions);
+    if (briefOptions.demo) return commandBrief(briefOptions);
+    const isJson = Boolean(
+      briefOptions.json
+      || briefOptions.jsonSummary
+      || String(briefOptions.format || '').trim().toLowerCase() === 'json',
+    );
+    return withInteractiveUpdateNotice(isJson, () => commandBrief(briefOptions));
+  }
+  if (command === 'mcp') {
+    if (['help', '--help', '-h'].includes(subcommand)) {
+      process.stdout.write(usage());
+      return;
+    }
+    const mcpOptions = parseOptions([subcommand, ...rest].filter(Boolean));
+    if (mcpOptions.help) {
+      process.stdout.write(usage());
+      return;
+    }
+    if (!mcpOptions.demo) applyRuntimePathDefaults(mcpOptions);
+    return commandMcp(mcpOptions);
   }
   if (command === 'sync') {
     const syncOptions = applyRuntimePathDefaults(parseOptions([subcommand, ...rest].filter(Boolean)));

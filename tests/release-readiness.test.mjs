@@ -252,3 +252,25 @@ test('parseNpmPackOutput supports npm <=11 array and npm 12+ keyed object format
   assert.throws(() => parseNpmPackOutput('{}'), /unexpected npm pack output/);
   assert.throws(() => parseNpmPackOutput('null'), /unexpected npm pack output/);
 });
+
+test('CLA workflow avoids pull_request_target and untrusted checkouts and has valid embedded ESM syntax', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const claPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'cla.yml');
+  const content = await readFile(claPath, 'utf8');
+
+  assert.doesNotMatch(content, /\bpull_request_target\b/);
+  assert.doesNotMatch(content, /\bactions\/checkout\b/);
+  assert.match(content, /^permissions:\s*\{\}\s*$/m);
+  assert.match(content, /^\s*pull_request:\s*$/m);
+  assert.match(content, /^\s*issue_comment:\s*$/m);
+
+  const blocks = [...content.matchAll(/node --input-type=module <<'EOF'\n([\s\S]*?)\n\s*EOF/g)];
+  assert.equal(blocks.length, 2);
+
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-cla-syntax-'));
+  for (let i = 0; i < blocks.length; i += 1) {
+    const scriptFile = path.join(tempDir, `cla-job-${i + 1}.mjs`);
+    await writeFile(scriptFile, blocks[i][1], 'utf8');
+    await execFileAsync(process.execPath, ['--check', scriptFile]);
+  }
+});
