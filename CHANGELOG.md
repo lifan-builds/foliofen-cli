@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- Add `foliofen-cli mcp`, a zero-config local read-only `stdio` MCP server (JSON-RPC 2.0, zero network egress, zero disk writes) exposing `list_records`, `search_records`, `get_record`, `get_lab_trends`, `list_medications`, `list_visits`, and `get_visit_prep_brief`, plus `--demo` and `--patient-label-exact` scope locks.
+- Add `foliofen-cli brief [--format md|json] [--days N] [--demo]` for longitudinal lab-trend tables, active medications and conditions summaries, recent visit notes digests, and factual doctor-visit prep questions over local JSON stores, JSONL exports, Markdown exports, or synthetic demo data.
+- Replace `.github/workflows/cla.yml`'s `pull_request_target` trigger with checkout-free `pull_request` and `issue_comment` jobs compatible with GitHub's public-repository Actions policy.
+
 ## 0.1.3
 
 - Add cached auto-update checks, the `foliofen-cli update` command, and interactive TTY update notices.
