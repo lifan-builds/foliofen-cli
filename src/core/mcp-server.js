@@ -11,20 +11,18 @@ import {
   formatClinicalBriefMarkdown,
   formatLabTrendsMarkdownTable,
 } from './clinical-brief.js';
+import { normalizeClinicalDateForRange } from './clinical-dates.js';
 import {
-  getRecentClinicalDateRange,
-  normalizeClinicalDateForRange,
-} from './clinical-dates.js';
-import { filterCardsByRecordDateRange } from './markdown-export.js';
+  jsonRpcError,
+  jsonRpcResult,
+  runStdioJsonRpcTransport,
+} from './mcp-stdio.js';
 import { DEFAULT_STORE_PATH } from './paths.js';
 import {
   getRecordDisplayText,
   summarizeRecordDisplayQuality,
 } from './record-browser.js';
-import {
-  filterRecordCards,
-  readLocalClinicalRecords,
-} from './record-exports.js';
+import { loadScopedClinicalRecords } from './record-exports.js';
 
 export const MCP_ATTRIBUTION = CLINICAL_BRIEF_ATTRIBUTION;
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
@@ -75,7 +73,7 @@ const COMMON_SCOPE_PROPERTIES = {
   },
   demo: {
     type: 'boolean',
-    description: 'Use built-in deterministic synthetic demo records instead of the local store.',
+    description: 'Demo mode flag (honored only when the server was started with --demo; rejected on live stores).',
   },
 };
 
@@ -123,6 +121,7 @@ export const MCP_TOOLS = [
         },
         ...COMMON_SCOPE_PROPERTIES,
       },
+      required: ['query'],
       additionalProperties: false,
     },
   },
@@ -228,6 +227,8 @@ export const MCP_TOOLS = [
   },
 ];
 
+const MCP_TOOLS_BY_NAME = new Map(MCP_TOOLS.map((tool) => [tool.name, tool]));
+
 export const MCP_RESOURCES = [
   {
     uri: 'foliofen://brief/markdown',
@@ -243,15 +244,190 @@ export const MCP_RESOURCES = [
   },
 ];
 
+const TOOL_HANDLERS = {
+  async list_records(args, ctx) {
+    const limit = clampLimit(args.limit, 50, 500);
+    const { cards, recordsById, scope } = await ctx.loadScopedCards(args, {
+      category: args.category || '',
+    });
+    const rows = cards.slice(0, limit).map((card) => {
+      const record = recordsById.get(card.id) || {};
+      const date = card.date || record.date || '';
+      return {
+        id: card.id,
+        date,
+        dateIso: normalizeClinicalDateForRange(date),
+        category: card.category || record.category || '',
+        recordType: card.recordType || record.recordType || '',
+        patient: card.patient?.label || record.patient?.label || '',
+        title: card.title || record.title || '',
+        sourceUrl: card.sourceUrl || record.sourceUrl || '',
+      };
+    });
+    const payload = {
+      demo: scope.demo,
+      totalMatching: cards.length,
+      returned: rows.length,
+      records: rows,
+    };
+    return ctx.toolSuccess(JSON.stringify(payload, null, 2), payload);
+  },
+
+  async search_records(args, ctx) {
+    const query = String(args.query || '').trim();
+    if (!query) {
+      return ctx.toolError('search_records requires a non-empty query.');
+    }
+    const limit = clampLimit(args.limit, 25, 200);
+    const { cards, recordsById, scope } = await ctx.loadScopedCards(args, {
+      category: args.category || '',
+      query,
+    });
+    const matches = cards.slice(0, limit).map((card) => {
+      const record = recordsById.get(card.id) || {};
+      const fullText = getRecordDisplayText(record, card);
+      const date = card.date || record.date || '';
+      return {
+        id: card.id,
+        date,
+        dateIso: normalizeClinicalDateForRange(date),
+        category: card.category || record.category || '',
+        recordType: card.recordType || record.recordType || '',
+        patient: card.patient?.label || record.patient?.label || '',
+        title: card.title || record.title || '',
+        excerpt: buildMatchExcerpt(fullText, query),
+        sourceUrl: card.sourceUrl || record.sourceUrl || '',
+      };
+    });
+    const payload = {
+      demo: scope.demo,
+      query,
+      totalMatching: cards.length,
+      returned: matches.length,
+      matches,
+    };
+    return ctx.toolSuccess(JSON.stringify(payload, null, 2), payload);
+  },
+
+  async get_record(args, ctx) {
+    const recordId = String(args.id || '').trim();
+    if (!recordId) {
+      return ctx.toolError('get_record requires a non-empty id.');
+    }
+    const { cards, recordsById, scope } = await ctx.loadScopedCards(args);
+    const card = cards.find((item) => item.id === recordId);
+    const record = card ? recordsById.get(card.id) : null;
+    if (!card || !record) {
+      return ctx.toolError(`No record found in current scope for id: ${recordId}`);
+    }
+    const text = getRecordDisplayText(record, card);
+    const payload = {
+      demo: scope.demo,
+      id: record.id,
+      patient: record.patient || card.patient || null,
+      category: record.category || card.category || '',
+      recordType: record.recordType || card.recordType || '',
+      title: record.title || card.title || '',
+      date: record.date || card.date || '',
+      dateIso: normalizeClinicalDateForRange(record.date || card.date || ''),
+      summary: record.summary || card.snippet || '',
+      text,
+      metadata: record.metadata || {},
+      quality: summarizeRecordDisplayQuality(card, record),
+      attachments: (record.documentAttachments || record.attachments || []).map((att) => ({
+        label: att.label || '',
+        displayName: att.displayName || '',
+        mimeType: att.mimeType || '',
+        status: att.status || '',
+      })),
+      sourceUrl: record.sourceUrl || card.sourceUrl || '',
+    };
+    return ctx.toolSuccess(JSON.stringify(payload, null, 2), payload);
+  },
+
+  async get_lab_trends(args, ctx) {
+    const { cards, recordsById, scope } = await ctx.loadScopedCards(args, {
+      category: 'test-results',
+    });
+    const labTrends = extractLabTrends({
+      cards,
+      recordsById,
+      analyte: args.analyte || '',
+      onlyOutOfRange: Boolean(args.onlyOutOfRange),
+    });
+    const markdownTable = formatLabTrendsMarkdownTable(labTrends);
+    const payload = {
+      demo: scope.demo,
+      analyteFilter: args.analyte || '',
+      onlyOutOfRange: Boolean(args.onlyOutOfRange),
+      count: labTrends.length,
+      markdownTable,
+      labTrends,
+    };
+    const text = args.format === 'md' ? markdownTable : JSON.stringify(payload, null, 2);
+    return ctx.toolSuccess(text, payload);
+  },
+
+  async list_medications(args, ctx) {
+    const { cards, recordsById, scope } = await ctx.loadScopedCards(args);
+    const medications = extractMedicationsSummary({
+      cards,
+      recordsById,
+      activeOnly: Boolean(args.activeOnly),
+    });
+    const payload = {
+      demo: scope.demo,
+      activeOnly: Boolean(args.activeOnly),
+      count: medications.length,
+      medications,
+    };
+    return ctx.toolSuccess(JSON.stringify(payload, null, 2), payload);
+  },
+
+  async list_visits(args, ctx) {
+    const limit = clampLimit(args.limit, 10, 100);
+    const { cards, recordsById, scope } = await ctx.loadScopedCards(args, {
+      category: 'visits',
+    });
+    const visits = extractVisitsDigest({
+      cards,
+      recordsById,
+      limit,
+      includeFullText: Boolean(args.includeFullText),
+    });
+    const payload = {
+      demo: scope.demo,
+      count: visits.length,
+      visits,
+    };
+    return ctx.toolSuccess(JSON.stringify(payload, null, 2), payload);
+  },
+
+  async get_visit_prep_brief(args, ctx) {
+    const scope = ctx.resolveScope(args);
+    const brief = await buildClinicalBrief(scope);
+    const markdown = formatClinicalBriefMarkdown(brief);
+    const format = args.format === 'json' ? 'json' : 'md';
+    const text = format === 'json' ? JSON.stringify(brief, null, 2) : markdown;
+    return ctx.toolSuccess(text, brief);
+  },
+};
+
 export function createFoliofenMcpServer(serverOptions = {}) {
   const lockedStorePath = serverOptions.storePath || DEFAULT_STORE_PATH;
   const lockedDemo = Boolean(serverOptions.demo);
+  let negotiatedProtocolVersion = SUPPORTED_MCP_PROTOCOL_VERSIONS[0];
+
+  const supports20250618 = () => negotiatedProtocolVersion === '2025-06-18';
+  const supportsToolAnnotations = () => negotiatedProtocolVersion !== '2024-11-05';
 
   function resolveScope(args = {}) {
-    const demo = lockedDemo ? true : Boolean(args.demo);
+    if (!lockedDemo && args.demo === true) {
+      throw new Error('Cannot enable demo mode on a live clinical MCP server. Start with --demo for synthetic records.');
+    }
     return {
       storePath: lockedStorePath,
-      demo,
+      demo: lockedDemo,
       patient: serverOptions.patient || args.patient || '',
       patientLabelExact: serverOptions.patientLabelExact || args.patientLabelExact || '',
       patientKey: serverOptions.patientKey || args.patientKey || '',
@@ -265,220 +441,47 @@ export function createFoliofenMcpServer(serverOptions = {}) {
 
   async function loadScopedCards(args = {}, { category = '', query = '' } = {}) {
     const scope = resolveScope(args);
-    if (scope.days !== undefined && scope.days !== null && (!Number.isFinite(Number(scope.days)) || Number(scope.days) < 1)) {
-      throw new Error('days must be a positive number.');
-    }
-    const loaded = await readLocalClinicalRecords({
-      storePath: scope.storePath,
-      demo: scope.demo,
-    });
-    const referenceNow = scope.now || (scope.demo && loaded.generatedAt ? new Date(loaded.generatedAt) : new Date());
-    const filtered = filterRecordCards({
-      cards: loaded.cards,
-      records: loaded.records,
-      patient: scope.patient,
-      patientLabelExact: scope.patientLabelExact,
-      patientKey: scope.patientKey,
-      sourceHost: scope.sourceHost,
+    const scoped = await loadScopedClinicalRecords({
+      ...scope,
       category,
       query,
     });
-
-    let startDate = String(scope.startDate || '').trim();
-    let endDate = String(scope.endDate || '').trim();
-    if (scope.days !== undefined && scope.days !== null) {
-      const range = getRecentClinicalDateRange({
-        days: Number(scope.days),
-        startDate,
-        endDate,
-        now: referenceNow,
-      });
-      startDate = range.startDate;
-      endDate = range.endDate;
-    }
-
-    const cards = (startDate || endDate)
-      ? filterCardsByRecordDateRange(filtered.cards, filtered.recordsById, { startDate, endDate })
-      : filtered.cards;
-
     return {
       scope,
-      loaded,
-      cards,
-      recordsById: filtered.recordsById,
-      startDate,
-      endDate,
+      loaded: scoped.loaded,
+      cards: scoped.cards,
+      recordsById: scoped.recordsById,
+      startDate: scoped.startDate,
+      endDate: scoped.endDate,
     };
   }
 
+  function makeToolSuccess(text, structuredContent) {
+    return {
+      content: [{ type: 'text', text }],
+      ...(supports20250618() ? { structuredContent } : {}),
+      isError: false,
+    };
+  }
+
+  const toolContext = {
+    loadScopedCards,
+    resolveScope,
+    toolSuccess: makeToolSuccess,
+    toolError,
+  };
+
   async function executeTool(name, rawArgs = {}) {
-    const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+    const tool = MCP_TOOLS_BY_NAME.get(name);
+    const handler = TOOL_HANDLERS[name];
+    if (!tool || !handler) return null;
 
-    if (name === 'list_records') {
-      const limit = clampLimit(args.limit, 50, 500);
-      const { cards, recordsById, scope } = await loadScopedCards(args, {
-        category: args.category || '',
-      });
-      const rows = cards.slice(0, limit).map((card) => {
-        const record = recordsById.get(card.id) || {};
-        const date = card.date || record.date || '';
-        return {
-          id: card.id,
-          date,
-          dateIso: normalizeClinicalDateForRange(date),
-          category: card.category || record.category || '',
-          recordType: card.recordType || record.recordType || '',
-          patient: card.patient?.label || record.patient?.label || '',
-          title: card.title || record.title || '',
-          sourceUrl: card.sourceUrl || record.sourceUrl || '',
-        };
-      });
-      const payload = {
-        demo: scope.demo,
-        totalMatching: cards.length,
-        returned: rows.length,
-        records: rows,
-      };
-      return toolSuccess(JSON.stringify(payload, null, 2), payload);
+    const validationError = validateToolArguments(tool, rawArgs);
+    if (validationError) {
+      return toolError(validationError);
     }
-
-    if (name === 'search_records') {
-      const query = String(args.query || '').trim();
-      const limit = clampLimit(args.limit, 25, 200);
-      const { cards, recordsById, scope } = await loadScopedCards(args, {
-        category: args.category || '',
-        query,
-      });
-      const matches = cards.slice(0, limit).map((card) => {
-        const record = recordsById.get(card.id) || {};
-        const fullText = getRecordDisplayText(record, card);
-        const date = card.date || record.date || '';
-        return {
-          id: card.id,
-          date,
-          dateIso: normalizeClinicalDateForRange(date),
-          category: card.category || record.category || '',
-          recordType: card.recordType || record.recordType || '',
-          patient: card.patient?.label || record.patient?.label || '',
-          title: card.title || record.title || '',
-          excerpt: buildMatchExcerpt(fullText, query),
-          sourceUrl: card.sourceUrl || record.sourceUrl || '',
-        };
-      });
-      const payload = {
-        demo: scope.demo,
-        query,
-        totalMatching: cards.length,
-        returned: matches.length,
-        matches,
-      };
-      return toolSuccess(JSON.stringify(payload, null, 2), payload);
-    }
-
-    if (name === 'get_record') {
-      const recordId = String(args.id || '').trim();
-      if (!recordId) {
-        return toolError('get_record requires a non-empty id.');
-      }
-      const { cards, recordsById, scope } = await loadScopedCards(args);
-      const card = cards.find((item) => item.id === recordId);
-      const record = card ? recordsById.get(card.id) : null;
-      if (!card || !record) {
-        return toolError(`No record found in current scope for id: ${recordId}`);
-      }
-      const text = getRecordDisplayText(record, card);
-      const payload = {
-        demo: scope.demo,
-        id: record.id,
-        patient: record.patient || card.patient || null,
-        category: record.category || card.category || '',
-        recordType: record.recordType || card.recordType || '',
-        title: record.title || card.title || '',
-        date: record.date || card.date || '',
-        dateIso: normalizeClinicalDateForRange(record.date || card.date || ''),
-        summary: record.summary || card.snippet || '',
-        text,
-        metadata: record.metadata || {},
-        quality: summarizeRecordDisplayQuality(card, record),
-        attachments: (record.documentAttachments || record.attachments || []).map((att) => ({
-          label: att.label || '',
-          displayName: att.displayName || '',
-          mimeType: att.mimeType || '',
-          status: att.status || '',
-        })),
-        sourceUrl: record.sourceUrl || card.sourceUrl || '',
-      };
-      return toolSuccess(JSON.stringify(payload, null, 2), payload);
-    }
-
-    if (name === 'get_lab_trends') {
-      const { cards, recordsById, scope } = await loadScopedCards(args, {
-        category: 'test-results',
-      });
-      const labTrends = extractLabTrends({
-        cards,
-        recordsById,
-        analyte: args.analyte || '',
-        onlyOutOfRange: Boolean(args.onlyOutOfRange),
-      });
-      const markdownTable = formatLabTrendsMarkdownTable(labTrends);
-      const payload = {
-        demo: scope.demo,
-        analyteFilter: args.analyte || '',
-        onlyOutOfRange: Boolean(args.onlyOutOfRange),
-        count: labTrends.length,
-        markdownTable,
-        labTrends,
-      };
-      const text = args.format === 'md' ? markdownTable : JSON.stringify(payload, null, 2);
-      return toolSuccess(text, payload);
-    }
-
-    if (name === 'list_medications') {
-      const { cards, recordsById, scope } = await loadScopedCards(args);
-      const medications = extractMedicationsSummary({
-        cards,
-        recordsById,
-        activeOnly: Boolean(args.activeOnly),
-      });
-      const payload = {
-        demo: scope.demo,
-        activeOnly: Boolean(args.activeOnly),
-        count: medications.length,
-        medications,
-      };
-      return toolSuccess(JSON.stringify(payload, null, 2), payload);
-    }
-
-    if (name === 'list_visits') {
-      const limit = clampLimit(args.limit, 10, 100);
-      const { cards, recordsById, scope } = await loadScopedCards(args, {
-        category: 'visits',
-      });
-      const visits = extractVisitsDigest({
-        cards,
-        recordsById,
-        limit,
-        includeFullText: Boolean(args.includeFullText),
-      });
-      const payload = {
-        demo: scope.demo,
-        count: visits.length,
-        visits,
-      };
-      return toolSuccess(JSON.stringify(payload, null, 2), payload);
-    }
-
-    if (name === 'get_visit_prep_brief') {
-      const scope = resolveScope(args);
-      const brief = await buildClinicalBrief(scope);
-      const markdown = formatClinicalBriefMarkdown(brief);
-      const format = args.format === 'json' ? 'json' : 'md';
-      const text = format === 'json' ? JSON.stringify(brief, null, 2) : markdown;
-      return toolSuccess(text, brief);
-    }
-
-    return null;
+    const args = rawArgs === undefined ? {} : rawArgs;
+    return handler(args, toolContext);
   }
 
   async function readResource(uri) {
@@ -504,6 +507,19 @@ export function createFoliofenMcpServer(serverOptions = {}) {
     };
   }
 
+  function formatToolsForProtocol() {
+    const includeTitle = supports20250618();
+    const includeAnnotations = supportsToolAnnotations();
+    return MCP_TOOLS.map((tool) => {
+      const { title, annotations, ...base } = tool;
+      return {
+        ...base,
+        ...(includeTitle ? { title } : {}),
+        ...(includeAnnotations ? { annotations } : {}),
+      };
+    });
+  }
+
   async function handleMessage(message) {
     if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') {
       return jsonRpcError(message?.id ?? null, -32600, 'Invalid JSON-RPC 2.0 request.');
@@ -525,18 +541,19 @@ export function createFoliofenMcpServer(serverOptions = {}) {
       const protocolVersion = SUPPORTED_MCP_PROTOCOL_VERSIONS.includes(requestedVersion)
         ? requestedVersion
         : SUPPORTED_MCP_PROTOCOL_VERSIONS[0];
+      negotiatedProtocolVersion = protocolVersion;
+      const serverInfo = {
+        name: 'foliofen-cli',
+        ...(supports20250618() ? { title: 'Foliofen CLI' } : {}),
+        version: PACKAGE_VERSION,
+      };
       return jsonRpcResult(id, {
         protocolVersion,
         capabilities: {
           tools: { listChanged: false },
           resources: { subscribe: false, listChanged: false },
         },
-        serverInfo: {
-          name: 'foliofen-cli',
-          title: 'Foliofen CLI',
-          version: PACKAGE_VERSION,
-          attribution: MCP_ATTRIBUTION,
-        },
+        serverInfo,
         instructions: `${MCP_ATTRIBUTION}. Strictly read-only local health record MCP server over exported MyChart stores (zero network egress, zero disk writes). Does not provide medical advice.`,
       });
     }
@@ -546,13 +563,18 @@ export function createFoliofenMcpServer(serverOptions = {}) {
     }
 
     if (method === 'tools/list') {
-      return jsonRpcResult(id, { tools: MCP_TOOLS });
+      return jsonRpcResult(id, { tools: formatToolsForProtocol() });
     }
 
     if (method === 'tools/call') {
       const toolName = String(params?.name || '');
-      if (!toolName || !MCP_TOOLS.some((tool) => tool.name === toolName)) {
+      const tool = MCP_TOOLS_BY_NAME.get(toolName);
+      if (!tool) {
         return jsonRpcError(id, -32602, `Unknown tool: ${toolName}`);
+      }
+      const validationError = validateToolArguments(tool, params?.arguments);
+      if (validationError) {
+        return jsonRpcError(id, -32602, validationError);
       }
       try {
         const result = await executeTool(toolName, params?.arguments || {});
@@ -601,140 +623,68 @@ export function createFoliofenMcpServer(serverOptions = {}) {
 export async function runStdioMcpServer({
   input = process.stdin,
   output = process.stdout,
+  onWriteError,
   ...serverOptions
 } = {}) {
   const server = createFoliofenMcpServer(serverOptions);
-  let buffer = Buffer.alloc(0);
-  let queue = Promise.resolve();
-
-  const writeResponse = (payload, framing) => {
-    const serialized = JSON.stringify(payload);
-    if (framing === 'content-length') {
-      const byteLength = Buffer.byteLength(serialized, 'utf8');
-      output.write(`Content-Length: ${byteLength}\r\n\r\n${serialized}`);
-    } else {
-      output.write(`${serialized}\n`);
-    }
-  };
-
-  const dispatchFrame = (rawJson, framing) => {
-    queue = queue.then(async () => {
-      let parsed;
-      try {
-        parsed = JSON.parse(rawJson);
-      } catch {
-        writeResponse(jsonRpcError(null, -32700, 'Parse error: invalid JSON.'), framing);
-        return;
-      }
-
-      if (Array.isArray(parsed)) {
-        if (!parsed.length) {
-          writeResponse(jsonRpcError(null, -32600, 'Invalid empty JSON-RPC batch.'), framing);
-          return;
-        }
-        const batchResponses = (await Promise.all(parsed.map((item) => server.handleMessage(item))))
-          .filter(Boolean);
-        if (batchResponses.length) {
-          writeResponse(batchResponses, framing);
-        }
-        return;
-      }
-
-      const response = await server.handleMessage(parsed);
-      if (response) {
-        writeResponse(response, framing);
-      }
-    });
-  };
-
-  const drainBuffer = () => {
-    while (buffer.length > 0) {
-      let leadingOffset = 0;
-      while (leadingOffset < buffer.length && (buffer[leadingOffset] === 0x0d || buffer[leadingOffset] === 0x0a || buffer[leadingOffset] === 0x20 || buffer[leadingOffset] === 0x09)) {
-        leadingOffset += 1;
-      }
-      if (leadingOffset > 0) {
-        buffer = buffer.subarray(leadingOffset);
-      }
-      if (!buffer.length) break;
-
-      const prefix = buffer.subarray(0, Math.min(buffer.length, 32)).toString('ascii');
-      if (/^content-length:/i.test(prefix)) {
-        const crlfSep = buffer.indexOf('\r\n\r\n');
-        const lfSep = buffer.indexOf('\n\n');
-        let headerEnd = -1;
-        let sepLen = 0;
-        if (crlfSep >= 0 && (lfSep < 0 || crlfSep < lfSep)) {
-          headerEnd = crlfSep;
-          sepLen = 4;
-        } else if (lfSep >= 0) {
-          headerEnd = lfSep;
-          sepLen = 2;
-        }
-        if (headerEnd < 0) break;
-
-        const headerText = buffer.subarray(0, headerEnd).toString('ascii');
-        const match = headerText.match(/content-length:\s*(\d+)/i);
-        if (!match) {
-          buffer = buffer.subarray(headerEnd + sepLen);
-          writeResponse(jsonRpcError(null, -32700, 'Invalid Content-Length header.'), 'content-length');
-          continue;
-        }
-        const contentLength = Number.parseInt(match[1], 10);
-        const bodyStart = headerEnd + sepLen;
-        if (buffer.length < bodyStart + contentLength) break;
-
-        const rawJson = buffer.subarray(bodyStart, bodyStart + contentLength).toString('utf8');
-        buffer = buffer.subarray(bodyStart + contentLength);
-        dispatchFrame(rawJson, 'content-length');
-        continue;
-      }
-
-      const newlineIdx = buffer.indexOf(0x0a);
-      if (newlineIdx < 0) break;
-      const line = buffer.subarray(0, newlineIdx).toString('utf8').trim();
-      buffer = buffer.subarray(newlineIdx + 1);
-      if (line) {
-        dispatchFrame(line, 'newline');
-      }
-    }
-  };
-
-  return new Promise((resolve, reject) => {
-    const onData = (chunk) => {
-      const nextChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-      buffer = buffer.length ? Buffer.concat([buffer, nextChunk]) : nextChunk;
-      drainBuffer();
-    };
-
-    const onEnd = () => {
-      if (buffer.length > 0) {
-        const trailing = buffer.toString('utf8').trim();
-        buffer = Buffer.alloc(0);
-        if (trailing) dispatchFrame(trailing, 'newline');
-      }
-      cleanup();
-      queue.then(resolve, reject);
-    };
-
-    const onError = (err) => {
-      cleanup();
-      reject(err);
-    };
-
-    const cleanup = () => {
-      input.off('data', onData);
-      input.off('end', onEnd);
-      input.off('close', onEnd);
-      input.off('error', onError);
-    };
-
-    input.on('data', onData);
-    input.on('end', onEnd);
-    input.on('close', onEnd);
-    input.on('error', onError);
-    input.resume?.();
+  return runStdioJsonRpcTransport({
+    input,
+    output,
+    handleMessage: server.handleMessage,
+    onWriteError,
   });
+}
+
+function validateToolArguments(tool, rawArgs) {
+  if (rawArgs === undefined) {
+    const required = tool.inputSchema?.required || [];
+    if (required.length) {
+      return `Missing required argument for ${tool.name}: ${required[0]}.`;
+    }
+    return '';
+  }
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return `Arguments for ${tool.name} must be a JSON object.`;
+  }
+
+  const schema = tool.inputSchema || {};
+  const properties = schema.properties || {};
+
+  if (schema.additionalProperties === false) {
+    const unexpected = Object.keys(rawArgs).filter((key) => !Object.prototype.hasOwnProperty.call(properties, key));
+    if (unexpected.length) {
+      return `Unexpected argument(s) for ${tool.name}: ${unexpected.join(', ')}.`;
+    }
+  }
+
+  for (const key of schema.required || []) {
+    if (!Object.prototype.hasOwnProperty.call(rawArgs, key) || rawArgs[key] === undefined || rawArgs[key] === null) {
+      return `Missing required argument for ${tool.name}: ${key}.`;
+    }
+  }
+
+  for (const [key, value] of Object.entries(rawArgs)) {
+    if (value === undefined) continue;
+    const propSchema = properties[key];
+    if (!propSchema) continue;
+    if (propSchema.type === 'string' && typeof value !== 'string') {
+      return `Argument ${key} for ${tool.name} must be a string.`;
+    }
+    if (propSchema.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
+      return `Argument ${key} for ${tool.name} must be a finite number.`;
+    }
+    if (propSchema.type === 'boolean' && typeof value !== 'boolean') {
+      return `Argument ${key} for ${tool.name} must be a boolean.`;
+    }
+    if (Array.isArray(propSchema.enum) && !propSchema.enum.includes(value)) {
+      return `Invalid value for ${key} in ${tool.name}: expected one of ${propSchema.enum.join(', ')}.`;
+    }
+    if ((schema.required || []).includes(key) && propSchema.type === 'string' && !value.trim()) {
+      return `${tool.name} requires a non-empty ${key}.`;
+    }
+  }
+
+  return '';
 }
 
 function clampLimit(value, fallback, max) {
@@ -757,33 +707,9 @@ function buildMatchExcerpt(text = '', query = '') {
   return `${prefix}${clean.slice(start, end)}${suffix}`;
 }
 
-function toolSuccess(text, structuredContent) {
-  return {
-    content: [{ type: 'text', text }],
-    structuredContent,
-    isError: false,
-  };
-}
-
 function toolError(message) {
   return {
     content: [{ type: 'text', text: String(message) }],
     isError: true,
-  };
-}
-
-function jsonRpcResult(id, result) {
-  return {
-    jsonrpc: '2.0',
-    id,
-    result,
-  };
-}
-
-function jsonRpcError(id, code, message) {
-  return {
-    jsonrpc: '2.0',
-    id,
-    error: { code, message },
   };
 }

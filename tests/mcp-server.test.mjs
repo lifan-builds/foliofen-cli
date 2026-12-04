@@ -14,6 +14,7 @@ import {
   MCP_ATTRIBUTION,
   runStdioMcpServer,
 } from '../src/core/mcp-server.js';
+import { runStdioJsonRpcTransport } from '../src/core/mcp-stdio.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = path.join(REPO_ROOT, 'src', 'cli.mjs');
@@ -142,8 +143,9 @@ test('CLI mcp --demo completes full JSON-RPC 2.0 stdio protocol round-trip acros
   const init = responses[0].result;
   assert.equal(init.protocolVersion, '2025-06-18');
   assert.equal(init.serverInfo.name, 'foliofen-cli');
-  assert.equal(init.serverInfo.attribution, MCP_ATTRIBUTION);
-  assert.match(init.instructions, /Based on Foliofen CLI by lifan-builds/);
+  assert.equal(init.serverInfo.title, 'Foliofen CLI');
+  assert.equal(Object.prototype.hasOwnProperty.call(init.serverInfo, 'attribution'), false);
+  assert.ok(init.instructions.includes(MCP_ATTRIBUTION));
 
   const tools = responses[2].result.tools;
   assert.deepEqual(tools.map((t) => t.name), [
@@ -357,4 +359,237 @@ test('CLI mcp serves exported JSONL files directly and leaves missing stores unt
   assert.equal(trendsResp.result.structuredContent.labTrends[0].analyte, 'Ferritin');
   assert.equal(trendsResp.result.structuredContent.labTrends[0].latest.flag, 'Low');
   assert.equal(briefResp.result.structuredContent.scope.sourceFormat, 'jsonl-export');
+});
+
+test('runStdioMcpServer handles Content-Type arriving before Content-Length without spurious -32700 errors', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const writtenChunks = [];
+  output.on('data', (chunk) => writtenChunks.push(Buffer.from(chunk)));
+
+  const serverPromise = runStdioMcpServer({ input, output, demo: true });
+
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 'ct-1', method: 'ping' });
+  const frame = Buffer.from(
+    `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`,
+    'utf8',
+  );
+  input.write(frame.subarray(0, 10));
+  input.write(frame.subarray(10, 48));
+  input.write(frame.subarray(48));
+  input.end();
+
+  await serverPromise;
+
+  const rawOutput = Buffer.concat(writtenChunks).toString('utf8');
+  assert.doesNotMatch(rawOutput, /-32700/);
+  const sep = rawOutput.indexOf('\r\n\r\n');
+  assert.ok(sep > 0);
+  const declaredLen = Number(rawOutput.slice(0, sep).match(/Content-Length:\s*(\d+)/i)[1]);
+  const parsedBody = JSON.parse(rawOutput.slice(sep + 4));
+  assert.equal(Buffer.byteLength(rawOutput.slice(sep + 4), 'utf8'), declaredLen);
+  assert.deepEqual(parsedBody, { jsonrpc: '2.0', id: 'ct-1', result: {} });
+});
+
+test('runStdioJsonRpcTransport recovers serial promise queue after EPIPE write errors and handler exceptions', async () => {
+  const input = new PassThrough();
+  const written = [];
+  const writeErrors = [];
+  let writeAttempts = 0;
+  const flakyOutput = {
+    write(chunk) {
+      writeAttempts += 1;
+      if (writeAttempts === 1) {
+        const err = new Error('write EPIPE');
+        err.code = 'EPIPE';
+        throw err;
+      }
+      written.push(String(chunk));
+      return true;
+    },
+    on() {},
+    off() {},
+  };
+
+  let callIndex = 0;
+  const transportPromise = runStdioJsonRpcTransport({
+    input,
+    output: flakyOutput,
+    onWriteError: (err) => writeErrors.push(err),
+    handleMessage: async (msg) => {
+      callIndex += 1;
+      if (callIndex === 2) {
+        throw new Error('unexpected handler crash');
+      }
+      return { jsonrpc: '2.0', id: msg.id, result: { ok: msg.id } };
+    },
+  });
+
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })}\n`);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' })}\n`);
+  input.end();
+
+  await transportPromise;
+
+  assert.equal(writeErrors.length, 1);
+  assert.equal(writeErrors[0].code, 'EPIPE');
+  const parsed = written.join('').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].id, 2);
+  assert.equal(parsed[0].error.code, -32603);
+  assert.equal(parsed[1].id, 3);
+  assert.deepEqual(parsed[1].result, { ok: 3 });
+});
+
+test('live MCP server rejects arguments.demo=true instead of substituting synthetic demo records', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'foliofen-mcp-live-demo-'));
+  const storePath = path.join(dir, 'store.json');
+  await writeFile(storePath, JSON.stringify({
+    version: 1,
+    records: [
+      {
+        id: 'real-lab-1',
+        patient: { key: 'real-patient', label: 'Real Patient' },
+        category: 'test-results',
+        recordType: 'test-result',
+        title: 'Hemoglobin',
+        date: '2026-04-01',
+        rawText: 'Hemoglobin\nNormal range: 12.0 - 16.0 g/dL\nYour value is 13.4 g/dL',
+      },
+    ],
+    indexCards: [],
+  }), 'utf8');
+
+  const liveServer = createFoliofenMcpServer({ storePath, demo: false });
+
+  const listDemoAttempt = await liveServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'list_records', arguments: { demo: true } },
+  });
+  assert.equal(listDemoAttempt.result.isError, true);
+  assert.match(listDemoAttempt.result.content[0].text, /Cannot enable demo mode on a live clinical MCP server/);
+
+  const briefDemoAttempt = await liveServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'get_visit_prep_brief', arguments: { demo: true } },
+  });
+  assert.equal(briefDemoAttempt.result.isError, true);
+
+  const liveList = await liveServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'list_records', arguments: { demo: false } },
+  });
+  assert.equal(liveList.result.isError, false);
+  assert.equal(liveList.result.structuredContent.demo, false);
+  assert.deepEqual(liveList.result.structuredContent.records.map((r) => r.id), ['real-lab-1']);
+});
+
+test('MCP server enforces strict schema validation and gates 2025-06-18-only fields by negotiated protocolVersion', async () => {
+  const server = createFoliofenMcpServer({ demo: true });
+
+  const extraProp = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'list_records', arguments: { storePath: '/etc/passwd' } },
+  });
+  assert.equal(extraProp.error.code, -32602);
+  assert.match(extraProp.error.message, /Unexpected argument/);
+
+  const badEnum = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'get_lab_trends', arguments: { format: 'xml' } },
+  });
+  assert.equal(badEnum.error.code, -32602);
+  assert.match(badEnum.error.message, /Invalid value for format/);
+
+  const missingQuery = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'search_records', arguments: {} },
+  });
+  assert.equal(missingQuery.error.code, -32602);
+  assert.match(missingQuery.error.message, /Missing required argument.*query/);
+
+  const blankQuery = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'search_records', arguments: { query: '   ' } },
+  });
+  assert.equal(blankQuery.error.code, -32602);
+
+  const wrongType = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: { name: 'list_records', arguments: { limit: '10' } },
+  });
+  assert.equal(wrongType.error.code, -32602);
+
+  const init2024 = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'initialize',
+    params: { protocolVersion: '2024-11-05' },
+  });
+  assert.equal(init2024.result.protocolVersion, '2024-11-05');
+  assert.equal(Object.prototype.hasOwnProperty.call(init2024.result.serverInfo, 'title'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(init2024.result.serverInfo, 'attribution'), false);
+
+  const tools2024 = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'tools/list',
+  });
+  for (const tool of tools2024.result.tools) {
+    assert.equal(Object.prototype.hasOwnProperty.call(tool, 'title'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(tool, 'annotations'), false);
+  }
+  const searchTool = tools2024.result.tools.find((t) => t.name === 'search_records');
+  assert.deepEqual(searchTool.inputSchema.required, ['query']);
+
+  const call2024 = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 8,
+    method: 'tools/call',
+    params: { name: 'list_records', arguments: {} },
+  });
+  assert.equal(call2024.result.isError, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(call2024.result, 'structuredContent'), false);
+
+  const init202503 = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 9,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26' },
+  });
+  assert.equal(init202503.result.protocolVersion, '2025-03-26');
+  assert.equal(Object.prototype.hasOwnProperty.call(init202503.result.serverInfo, 'title'), false);
+  const tools202503 = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'tools/list',
+  });
+  for (const tool of tools202503.result.tools) {
+    assert.equal(Object.prototype.hasOwnProperty.call(tool, 'title'), false);
+    assert.equal(tool.annotations.readOnlyHint, true);
+  }
+  const call202503 = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'tools/call',
+    params: { name: 'list_records', arguments: {} },
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(call202503.result, 'structuredContent'), false);
 });

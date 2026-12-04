@@ -3,6 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { getRecentClinicalDateRange } from './clinical-dates.js';
 import { buildSyntheticClinicalDemoStore } from './demo.js';
 import { hashText, normalizePatient } from './identity.js';
 import {
@@ -440,6 +441,93 @@ export function filterRecordCards({
     recordsById,
     totalMatchingCount: state.totalMatchingCount,
     totalCardCount: state.cards.length,
+  };
+}
+
+export async function loadScopedClinicalRecords(options = {}) {
+  const {
+    storePath = DEFAULT_STORE_PATH,
+    demo = false,
+    days,
+    startDate: rawStartDate = '',
+    endDate: rawEndDate = '',
+    patient = '',
+    patientLabelExact = '',
+    patientKey = '',
+    sourceHost = '',
+    category = '',
+    categories = [],
+    query = '',
+    now,
+    generatedAt,
+    cards: inputCards,
+    records: inputRecords,
+    syncMetadata: inputSyncMetadata,
+    sourceFormat: inputSourceFormat,
+  } = options;
+
+  if (days !== undefined && days !== null && (!Number.isFinite(Number(days)) || Number(days) < 1)) {
+    throw new Error('--days must be a positive number.');
+  }
+
+  const loaded = inputCards && inputRecords
+    ? {
+        cards: inputCards,
+        records: inputRecords,
+        syncMetadata: inputSyncMetadata || {},
+        sourceFormat: inputSourceFormat || (demo ? 'synthetic-demo' : 'memory'),
+        generatedAt,
+      }
+    : await readLocalClinicalRecords({ storePath, demo });
+
+  const effectiveGeneratedAt = generatedAt
+    || loaded.generatedAt
+    || (demo ? '2026-01-15T12:00:00.000Z' : new Date().toISOString());
+  const referenceNow = now || (demo ? new Date(effectiveGeneratedAt) : new Date());
+
+  const filtered = filterRecordCards({
+    cards: loaded.cards,
+    records: loaded.records,
+    patient,
+    patientLabelExact,
+    patientKey,
+    sourceHost,
+    category,
+    categories,
+    query,
+  });
+
+  let startDate = String(rawStartDate || '').trim();
+  let endDate = String(rawEndDate || '').trim();
+  if (days !== undefined && days !== null) {
+    const range = getRecentClinicalDateRange({
+      days: Number(days),
+      startDate,
+      endDate,
+      now: referenceNow,
+      utc: Boolean(demo),
+    });
+    startDate = range.startDate;
+    endDate = range.endDate;
+  }
+
+  const cards = (startDate || endDate)
+    ? filterCardsByRecordDateRange(filtered.cards, filtered.recordsById, { startDate, endDate })
+    : filtered.cards;
+
+  return {
+    loaded,
+    cards,
+    records: loaded.records,
+    recordsById: filtered.recordsById,
+    syncMetadata: loaded.syncMetadata || {},
+    sourceFormat: loaded.sourceFormat || 'json-store',
+    generatedAt: effectiveGeneratedAt,
+    referenceNow,
+    startDate,
+    endDate,
+    totalMatchingCount: cards.length,
+    totalCardCount: filtered.totalCardCount,
   };
 }
 
