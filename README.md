@@ -19,9 +19,11 @@ It does not provide medical advice.
 
 ```bash
 npx @lifan-builds/foliofen-cli demo
+npx @lifan-builds/foliofen-cli brief --demo
+npx @lifan-builds/foliofen-cli mcp --demo
 ```
 
-After npm downloads the package, the demo is deterministic and synthetic. It does not start Chrome, access the
+After npm downloads the package, all demo modes are deterministic and synthetic. They do not start Chrome, access the
 network, create a browser profile, or write a record store.
 
 ## Install
@@ -133,6 +135,73 @@ surfaces.
 Patient labels can be shared across portals in one local store. Use
 `--source-host` when a patient label such as `Demo Patient` must stay restricted to a
 specific MyChart origin; the host is included in incremental pull-state scope.
+
+## Longitudinal clinical brief (`foliofen-cli brief`)
+
+Generate a longitudinal lab-trend table, active medications and conditions summary, recent visit notes digest, and factual doctor-visit prep questions directly from your local store or an exported `.jsonl`/`.md` file:
+
+```bash
+# Render a Markdown brief from your local store
+foliofen-cli brief
+
+# Scope to the last 180 days or a specific patient, or emit structured JSON
+foliofen-cli brief --days 180 --format md
+foliofen-cli brief --format json --patient-label-exact "Demo Patient"
+foliofen-cli brief --store ./records.jsonl --output ./visit-prep.md
+
+# Preview with deterministic synthetic records (zero PHI, zero disk/network I/O)
+foliofen-cli brief --demo
+```
+
+What `brief` computes locally with deterministic parsing (no embedded LLM or network calls):
+
+- **Longitudinal lab-trend table:** chronological observations per analyte, deltas vs. prior and baseline results, reference-range flags (`High`, `Low`, `Critical`, `Abnormal`), and directional trends (`↑ rising`, `↓ falling`, `→ stable`, `— single`).
+- **Active medications & conditions:** deduplicated active medications (with dosing instructions and start dates) alongside active health-summary/problem-list items.
+- **Recent visit notes digest:** newest-first encounter notes with authoring clinician, assessment/plan highlights, and documented follow-up intervals.
+- **Structured doctor-visit prep questions:** prioritized, record-grounded questions (`lab-trend`, `medication`, `visit-followup`) citing exact dates and values to review with your care team.
+
+## Local read-only MCP server (`foliofen-cli mcp`)
+
+Expose your local store (or an exported `.jsonl`/`.md` file) to MCP-compatible clients such as Claude Desktop, Claude Code, Antigravity, and Codex over JSON-RPC 2.0 `stdio`:
+
+```bash
+# Serve the default local store strictly read-only over stdio
+foliofen-cli mcp
+
+# Lock to one patient chart or an exported JSONL snapshot
+foliofen-cli mcp --patient-label-exact "Demo Patient"
+foliofen-cli mcp --store ./records.jsonl
+
+# Test end-to-end with synthetic longitudinal records (no real PHI)
+npx -y @lifan-builds/foliofen-cli mcp --demo
+```
+
+Example MCP client configuration (`claude_desktop_config.json` / `mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "foliofen": {
+      "command": "foliofen-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Read-only tools exposed by `foliofen-cli mcp`:
+
+| Tool | Purpose |
+| --- | --- |
+| `list_records` | List record metadata with optional `category`, `patient`, `sourceHost`, and `days`/date filters |
+| `search_records` | Search across titles, visit notes, lab components, and medications with matched excerpts |
+| `get_record` | Read full text, clinical metadata, quality flags, and attachment metadata by record `id` |
+| `get_lab_trends` | Compute longitudinal lab series, deltas, out-of-range flags, directional trends, and Markdown tables |
+| `list_medications` | List active or historical medications with dosing instructions and start dates |
+| `list_visits` | Summarize recent visit notes, clinicians, highlights, and documented follow-up items |
+| `get_visit_prep_brief` | Generate the complete longitudinal clinical brief (`md` or `json`) and structured visit-prep questions |
+
+`foliofen-cli mcp` is strictly read-only, reads only the configured local store (or built-in synthetic demo store when `--demo` is set), never mutates files on disk, and makes zero network requests. When you connect an external MCP host, that host's privacy and data-handling policy governs any records you query through it.
 
 ## What stays local
 
