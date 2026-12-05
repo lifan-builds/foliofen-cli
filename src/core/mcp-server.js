@@ -23,6 +23,13 @@ import {
   summarizeRecordDisplayQuality,
 } from './record-browser.js';
 import { loadScopedClinicalRecords } from './record-exports.js';
+import {
+  compareVersions,
+  getUpdateStatus,
+  isUpdateCheckDisabled,
+  maybeTriggerAutoUpdate,
+  readCachedUpdateStatus,
+} from './update.js';
 
 export const MCP_ATTRIBUTION = CLINICAL_BRIEF_ATTRIBUTION;
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
@@ -416,10 +423,61 @@ const TOOL_HANDLERS = {
 export function createFoliofenMcpServer(serverOptions = {}) {
   const lockedStorePath = serverOptions.storePath || DEFAULT_STORE_PATH;
   const lockedDemo = Boolean(serverOptions.demo);
+  const updateOptions = serverOptions.updateOptions || {};
   let negotiatedProtocolVersion = SUPPORTED_MCP_PROTOCOL_VERSIONS[0];
+  let backgroundUpdateController = null;
+  let backgroundUpdateStarted = false;
 
   const supports20250618 = () => negotiatedProtocolVersion === '2025-06-18';
   const supportsToolAnnotations = () => negotiatedProtocolVersion !== '2024-11-05';
+
+  function prepareInitializeUpdateCheck() {
+    const env = updateOptions.env || process.env;
+    const allowInTests = Boolean(updateOptions.allowInTests);
+    if (updateOptions.enabled === false) return '';
+    if (updateOptions.enabled !== true && isUpdateCheckDisabled({ env, allowInTests })) {
+      return '';
+    }
+
+    const sharedOptions = {
+      ...updateOptions,
+      env,
+      allowInTests,
+      currentVersion: updateOptions.currentVersion || PACKAGE_VERSION,
+    };
+    const cachedStatus = readCachedUpdateStatus(sharedOptions);
+    if (cachedStatus.update_available) {
+      maybeTriggerAutoUpdate({
+        ...sharedOptions,
+        status: cachedStatus,
+      });
+    }
+
+    if (!backgroundUpdateStarted) {
+      backgroundUpdateStarted = true;
+      backgroundUpdateController = new AbortController();
+      const pending = getUpdateStatus({
+        ...sharedOptions,
+        cachedOnly: false,
+        signal: backgroundUpdateController.signal,
+      })
+        .then((freshStatus) => {
+          if (freshStatus?.update_available) {
+            maybeTriggerAutoUpdate({
+              ...sharedOptions,
+              status: freshStatus,
+            });
+          }
+          return freshStatus;
+        })
+        .catch(() => null);
+      if (typeof updateOptions.onBackgroundCheck === 'function') {
+        updateOptions.onBackgroundCheck(pending);
+      }
+    }
+
+    return buildMcpUpdateNotice(cachedStatus);
+  }
 
   function resolveScope(args = {}) {
     if (!lockedDemo && args.demo === true) {
@@ -547,6 +605,9 @@ export function createFoliofenMcpServer(serverOptions = {}) {
         ...(supports20250618() ? { title: 'Foliofen CLI' } : {}),
         version: PACKAGE_VERSION,
       };
+      const updateNotice = prepareInitializeUpdateCheck();
+      const baseInstructions = `${MCP_ATTRIBUTION}. Strictly read-only local health record MCP server over exported MyChart stores (zero clinical record egress, zero store writes). Does not provide medical advice.`;
+      const instructions = updateNotice ? `${baseInstructions} ${updateNotice}` : baseInstructions;
       return jsonRpcResult(id, {
         protocolVersion,
         capabilities: {
@@ -554,7 +615,7 @@ export function createFoliofenMcpServer(serverOptions = {}) {
           resources: { subscribe: false, listChanged: false },
         },
         serverInfo,
-        instructions: `${MCP_ATTRIBUTION}. Strictly read-only local health record MCP server over exported MyChart stores (zero network egress, zero disk writes). Does not provide medical advice.`,
+        instructions,
       });
     }
 
@@ -615,6 +676,9 @@ export function createFoliofenMcpServer(serverOptions = {}) {
     handleMessage,
     executeTool,
     readResource,
+    close() {
+      backgroundUpdateController?.abort();
+    },
     tools: MCP_TOOLS,
     resources: MCP_RESOURCES,
   };
@@ -627,12 +691,27 @@ export async function runStdioMcpServer({
   ...serverOptions
 } = {}) {
   const server = createFoliofenMcpServer(serverOptions);
-  return runStdioJsonRpcTransport({
-    input,
-    output,
-    handleMessage: server.handleMessage,
-    onWriteError,
-  });
+  try {
+    return await runStdioJsonRpcTransport({
+      input,
+      output,
+      handleMessage: server.handleMessage,
+      onWriteError,
+    });
+  } finally {
+    server.close();
+  }
+}
+
+function buildMcpUpdateNotice(status) {
+  if (!status) return '';
+  if (status.auto_updated_to && compareVersions(status.auto_updated_to, status.current_version) > 0) {
+    return `Foliofen CLI auto-updated to v${status.auto_updated_to} in the background; restart/reload the MCP server to activate.`;
+  }
+  if (status.update_available && status.latest_version && !status.auto_update_enabled) {
+    return `Update available: Foliofen CLI v${status.current_version} -> v${status.latest_version} (${status.upgrade_command}).`;
+  }
+  return '';
 }
 
 function validateToolArguments(tool, rawArgs) {

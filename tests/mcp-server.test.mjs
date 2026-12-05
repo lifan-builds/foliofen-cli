@@ -2,7 +2,7 @@
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -15,6 +15,7 @@ import {
   runStdioMcpServer,
 } from '../src/core/mcp-server.js';
 import { runStdioJsonRpcTransport } from '../src/core/mcp-stdio.js';
+import { writeUpdateCacheFile } from '../src/core/update.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = path.join(REPO_ROOT, 'src', 'cli.mjs');
@@ -592,4 +593,142 @@ test('MCP server enforces strict schema validation and gates 2025-06-18-only fie
     params: { name: 'list_records', arguments: {} },
   });
   assert.equal(Object.prototype.hasOwnProperty.call(call202503.result, 'structuredContent'), false);
+});
+
+test('MCP initialize reads cached auto-update state without blocking, kicks off background check, and triggers detached auto-update', async () => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-mcp-autoupdate-'));
+  const cachePath = path.join(tempDir, 'update-check.json');
+  const npxRoot = path.join(tempDir, '_npx', 'deadbeef');
+  const npxPkgRoot = path.join(npxRoot, 'node_modules', '@lifan-builds', 'foliofen-cli');
+  await mkdir(npxPkgRoot, { recursive: true });
+  await writeFile(path.join(npxRoot, 'package.json'), '{}', 'utf8');
+
+  const nowSec = 1_700_000_000;
+
+  // Case 1: auto_updated_to is newer than currentVersion -> initialize immediately appends restart notice.
+  writeUpdateCacheFile(cachePath, {
+    checked_ts: nowSec,
+    checked_at: '2026-12-01T00:00:00Z',
+    latest_version: '0.5.0',
+    auto_updated_to: '0.5.0',
+  });
+  let fetchCalled = 0;
+  let spawnCalled = 0;
+  const updatedServer = createFoliofenMcpServer({
+    demo: true,
+    updateOptions: {
+      allowInTests: true,
+      env: {},
+      cachePath,
+      packageRoot: npxPkgRoot,
+      currentVersion: '0.1.4',
+      nowFn: () => nowSec,
+      fetchImpl: async () => {
+        fetchCalled += 1;
+        return { ok: true, status: 200, async text() { return JSON.stringify({ version: '0.5.0' }); } };
+      },
+      spawnImpl: () => {
+        spawnCalled += 1;
+        return { pid: 1001, unref() {} };
+      },
+    },
+  });
+  const initUpdated = await updatedServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18' },
+  });
+  assert.ok(
+    initUpdated.result.instructions.includes(
+      'Foliofen CLI auto-updated to v0.5.0 in the background; restart/reload the MCP server to activate.',
+    ),
+  );
+  assert.equal(fetchCalled, 0, 'fresh cache should skip network check');
+  assert.equal(spawnCalled, 0, 'already auto-updated version should not re-spawn worker');
+
+  // Case 2: update available with auto-update disabled (DISABLE_AUTOUPDATER=1) -> manual instruction appended, zero spawn.
+  const disabledCachePath = path.join(tempDir, 'disabled-update-check.json');
+  writeUpdateCacheFile(disabledCachePath, {
+    checked_ts: nowSec,
+    checked_at: '2026-12-01T00:00:00Z',
+    latest_version: '0.6.0',
+  });
+  let disabledSpawns = 0;
+  const disabledServer = createFoliofenMcpServer({
+    demo: true,
+    updateOptions: {
+      allowInTests: true,
+      env: { DISABLE_AUTOUPDATER: '1' },
+      cachePath: disabledCachePath,
+      packageRoot: npxPkgRoot,
+      currentVersion: '0.1.4',
+      nowFn: () => nowSec,
+      spawnImpl: () => {
+        disabledSpawns += 1;
+        return { pid: 1002, unref() {} };
+      },
+    },
+  });
+  const initDisabled = await disabledServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18' },
+  });
+  assert.match(initDisabled.result.instructions, /Update available: Foliofen CLI v0\.1\.4 -> v0\.6\.0/);
+  assert.equal(disabledSpawns, 0);
+
+  // Case 3: stale/empty cache + slow network -> initialize returns immediately without waiting, background fetch triggers detached auto-update.
+  const bgCachePath = path.join(tempDir, 'bg-update-check.json');
+  let resolveSlowFetch;
+  const slowFetchGate = new Promise((resolve) => {
+    resolveSlowFetch = resolve;
+  });
+  let bgCheckPromise = null;
+  const spawnedWorkers = [];
+  const bgServer = createFoliofenMcpServer({
+    demo: true,
+    updateOptions: {
+      allowInTests: true,
+      env: {},
+      cachePath: bgCachePath,
+      packageRoot: npxPkgRoot,
+      currentVersion: '0.1.4',
+      nowFn: () => nowSec,
+      fetchImpl: async () => {
+        await slowFetchGate;
+        return { ok: true, status: 200, async text() { return JSON.stringify({ version: '0.7.0' }); } };
+      },
+      spawnImpl: (cmd, args, opts) => {
+        spawnedWorkers.push({ cmd, args, opts });
+        return { pid: 9001, unref() {} };
+      },
+      onBackgroundCheck: (promise) => {
+        bgCheckPromise = promise;
+      },
+    },
+  });
+
+  const startedAt = Date.now();
+  const initBg = await bgServer.handleMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18' },
+  });
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 200, `initialize must not block on background network fetch (took ${elapsedMs}ms)`);
+  assert.ok(initBg.result.instructions.includes(MCP_ATTRIBUTION));
+  assert.equal(spawnedWorkers.length, 0, 'spawn should happen after background fetch finds newer version');
+  assert.ok(bgCheckPromise, 'background update check should have started');
+
+  resolveSlowFetch();
+  await bgCheckPromise;
+  assert.equal(spawnedWorkers.length, 1);
+  assert.equal(spawnedWorkers[0].cmd, process.execPath);
+  assert.equal(spawnedWorkers[0].opts.detached, true);
+  assert.equal(spawnedWorkers[0].opts.stdio, 'ignore');
+  assert.ok(spawnedWorkers[0].args.includes('--background-apply'));
+  bgServer.close();
 });
