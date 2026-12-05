@@ -37,9 +37,12 @@ import {
 import { runStdioMcpServer } from './core/mcp-server.js';
 import { writePrivateFile } from './core/private-files.js';
 import {
+  compareVersions,
   getUpdateStatus,
+  isAutoUpdateDisabled,
   isUpdateCheckDisabled,
   markUpdateNotified,
+  maybeTriggerAutoUpdate,
   runUpdate,
 } from './core/update.js';
 
@@ -453,6 +456,17 @@ export async function maybePrintUpdateNotice({
 } = {}) {
   if (jsonOutput || !stderr?.isTTY) return false;
   const status = await getUpdateStatus({ cachedOnly: true, ...statusOptions });
+  if (status.auto_updated_to && compareVersions(status.auto_updated_to, status.current_version) > 0) {
+    stderr.write(
+      `Updated foliofen-cli to v${status.auto_updated_to} in the background (active on next run).\n`,
+    );
+    markUpdateNotified(status.auto_updated_to, {
+      cachePath: statusOptions.cachePath,
+      homeDir: statusOptions.homeDir,
+      nowFn: statusOptions.nowFn,
+    });
+    return true;
+  }
   if (!status.should_notify || !status.latest_version) return false;
   stderr.write(
     `Update available: foliofen-cli v${status.current_version} -> v${status.latest_version} · ${status.upgrade_command}\n`,
@@ -469,7 +483,7 @@ async function withInteractiveUpdateNotice(jsonOutput, fn) {
   const canNotify = !jsonOutput && Boolean(process.stderr.isTTY);
   let bgController = null;
   let bgPromise = null;
-  if (canNotify && !isUpdateCheckDisabled()) {
+  if (!isUpdateCheckDisabled()) {
     bgController = new AbortController();
     bgPromise = getUpdateStatus({ signal: bgController.signal }).catch(() => null);
   }
@@ -479,6 +493,7 @@ async function withInteractiveUpdateNotice(jsonOutput, fn) {
     succeeded = true;
     return result;
   } finally {
+    let latestStatus = null;
     if (bgPromise && bgController) {
       if (succeeded) {
         await new Promise((resolve) => {
@@ -487,14 +502,21 @@ async function withInteractiveUpdateNotice(jsonOutput, fn) {
             resolve();
           }, 50);
           timer.unref?.();
-          bgPromise.finally(() => {
-            clearTimeout(timer);
-            resolve();
-          });
+          bgPromise
+            .then((value) => {
+              latestStatus = value;
+            })
+            .finally(() => {
+              clearTimeout(timer);
+              resolve();
+            });
         });
       } else {
         bgController.abort();
       }
+    }
+    if (succeeded && !isAutoUpdateDisabled()) {
+      maybeTriggerAutoUpdate({ status: latestStatus || undefined });
     }
     if (succeeded && canNotify) {
       await maybePrintUpdateNotice({ jsonOutput }).catch(() => {});

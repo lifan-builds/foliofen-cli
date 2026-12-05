@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,20 +13,31 @@ import { promisify } from 'node:util';
 
 import { main, maybePrintUpdateNotice } from '../src/cli.mjs';
 import {
+  acquireAutoUpdateLock,
+  AUTO_UPDATE_LOCK_STALE_SECONDS,
+  AUTO_UPDATE_RETRY_COOLDOWN_SECONDS,
   candidateVersionUrls,
   clearUpdateCheckCache,
   compareVersions,
   detectInstallKind,
   formatUpgradeCommand,
+  getAutoUpdateLockPath,
   getUpdateCheckCachePath,
   getUpdateStatus,
   GITHUB_PACKAGE_JSON_URL,
+  isAutoUpdateDisabled,
   isUpdateCheckDisabled,
   markUpdateNotified,
+  maybeTriggerAutoUpdate,
   PACKAGE_NAME,
   parseRemoteVersionPayload,
   parseVersionTuple,
+  readCachedUpdateStatus,
   readUpdateCacheFile,
+  releaseAutoUpdateLock,
+  resolveAutoUpdatePlan,
+  resolveNpxCacheRoot,
+  runBackgroundAutoUpdate,
   runUpdate,
   UPDATE_CHECK_TTL_SECONDS,
   UPDATE_FAILURE_BACKOFF_SECONDS,
@@ -624,4 +635,549 @@ test('CLI records list --json never emits update notices even when stderr is a T
 
   assert.deepEqual(JSON.parse(stdoutText), []);
   assert.equal(stderrText, '');
+});
+
+test('isAutoUpdateDisabled honors FOLIOFEN_NO_AUTO_UPDATE, DISABLE_AUTOUPDATER, and update-check opt-outs', () => {
+  assert.equal(isAutoUpdateDisabled({ env: {}, allowInTests: true }), false);
+  assert.equal(isAutoUpdateDisabled({ env: { FOLIOFEN_NO_AUTO_UPDATE: '1' }, allowInTests: true }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { FOLIOFEN_NO_AUTO_UPDATE: 'true' }, allowInTests: true }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { DISABLE_AUTOUPDATER: '1' }, allowInTests: true }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { DISABLE_AUTOUPDATER: 'yes' }, allowInTests: true }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { FOLIOFEN_NO_UPDATE_CHECK: '1' }, allowInTests: true }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { NO_UPDATE_NOTIFIER: '1' }, allowInTests: true }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { CI: '1' }, allowInTests: true }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { NODE_TEST_CONTEXT: 'child-v8' } }), true);
+  assert.equal(isAutoUpdateDisabled({ env: { NODE_TEST_CONTEXT: 'child-v8' }, allowInTests: true }), false);
+});
+
+test('detectInstallKind detects homebrew Cellar/opt installs while keeping global npm prefix as npm', () => {
+  assert.equal(
+    detectInstallKind({
+      packageRoot: '/opt/homebrew/Cellar/foliofen-cli/0.1.4/libexec/lib/node_modules/@lifan-builds/foliofen-cli',
+      env: {},
+      pathExists: () => false,
+    }),
+    'homebrew',
+  );
+  assert.equal(
+    detectInstallKind({
+      packageRoot: '/usr/local/Cellar/foliofen-cli/0.1.4/libexec/lib/node_modules/@lifan-builds/foliofen-cli',
+      env: {},
+      pathExists: () => false,
+    }),
+    'homebrew',
+  );
+  assert.equal(
+    detectInstallKind({
+      packageRoot: '/home/linuxbrew/.linuxbrew/Cellar/foliofen-cli/0.1.4/libexec/lib/node_modules/@lifan-builds/foliofen-cli',
+      env: {},
+      pathExists: () => false,
+    }),
+    'homebrew',
+  );
+  assert.equal(
+    detectInstallKind({
+      packageRoot: '/opt/homebrew/opt/foliofen-cli/libexec/lib/node_modules/@lifan-builds/foliofen-cli',
+      env: {},
+      pathExists: () => false,
+    }),
+    'homebrew',
+  );
+  assert.equal(
+    formatUpgradeCommand({
+      packageRoot: '/opt/homebrew/Cellar/foliofen-cli/0.1.4/libexec/lib/node_modules/@lifan-builds/foliofen-cli',
+      env: {},
+      pathExists: () => false,
+    }),
+    'brew upgrade foliofen-cli',
+  );
+  assert.equal(
+    detectInstallKind({
+      packageRoot: '/opt/homebrew/lib/node_modules/@lifan-builds/foliofen-cli',
+      env: {},
+      pathExists: () => false,
+    }),
+    'npm',
+  );
+});
+
+test('resolveNpxCacheRoot locates _npx/<hash> prefix and skips non-npx or missing package.json paths', () => {
+  const npxRoot = '/Users/demo/.npm/_npx/deadbeef1234';
+  const pkgRoot = `${npxRoot}/node_modules/@lifan-builds/foliofen-cli`;
+
+  assert.equal(
+    resolveNpxCacheRoot(pkgRoot, (p) => p === path.join(npxRoot, 'package.json')),
+    path.resolve(npxRoot),
+  );
+  assert.equal(resolveNpxCacheRoot(pkgRoot, () => false), null);
+  assert.equal(
+    resolveNpxCacheRoot('/opt/homebrew/lib/node_modules/@lifan-builds/foliofen-cli', () => true),
+    null,
+  );
+  assert.equal(
+    resolveNpxCacheRoot('/Users/demo/.local/share/pnpm-dlx/abc/node_modules/@lifan-builds/foliofen-cli', () => true),
+    null,
+  );
+});
+
+test('resolveAutoUpdatePlan guards git, homebrew, missing npx root, and unwritable prefixes including real read-only dirs', async () => {
+  const gitRoot = '/Users/demo/Project/foliofen-cli';
+  assert.deepEqual(
+    resolveAutoUpdatePlan({
+      packageRoot: gitRoot,
+      env: {},
+      pathExists: (p) => p === path.join(gitRoot, '.git'),
+      isWritable: () => true,
+    }),
+    { eligible: false, reason: 'unsupported_install_kind', installKind: 'git' },
+  );
+
+  assert.deepEqual(
+    resolveAutoUpdatePlan({
+      packageRoot: '/opt/homebrew/Cellar/foliofen-cli/0.1.4/libexec/lib/node_modules/@lifan-builds/foliofen-cli',
+      env: {},
+      pathExists: () => false,
+      isWritable: () => true,
+    }),
+    { eligible: false, reason: 'unsupported_install_kind', installKind: 'homebrew' },
+  );
+
+  const npxRoot = '/Users/demo/.npm/_npx/abcd1234';
+  const npxPkgRoot = `${npxRoot}/node_modules/@lifan-builds/foliofen-cli`;
+  assert.equal(
+    resolveAutoUpdatePlan({
+      packageRoot: npxPkgRoot,
+      env: {},
+      pathExists: () => false,
+      isWritable: () => true,
+    }).reason,
+    'npx_root_not_found',
+  );
+  assert.equal(
+    resolveAutoUpdatePlan({
+      packageRoot: npxPkgRoot,
+      env: {},
+      pathExists: (p) => p === path.join(npxRoot, 'package.json'),
+      isWritable: () => false,
+    }).reason,
+    'not_writable',
+  );
+  const npxPlan = resolveAutoUpdatePlan({
+    packageRoot: npxPkgRoot,
+    env: {},
+    pathExists: (p) => p === path.join(npxRoot, 'package.json'),
+    isWritable: () => true,
+  });
+  assert.equal(npxPlan.eligible, true);
+  assert.equal(npxPlan.installKind, 'npx');
+  assert.equal(npxPlan.bin, 'npm');
+  assert.deepEqual(npxPlan.args, [
+    'install',
+    '--no-audit',
+    '--no-fund',
+    '--prefix',
+    path.resolve(npxRoot),
+    `${PACKAGE_NAME}@latest`,
+  ]);
+
+  // Real filesystem read-only prefix guard using fs.accessSync(..., W_OK).
+  const tempPrefix = await mkdtemp(path.join(tmpdir(), 'foliofen-ro-prefix-'));
+  const nodeModulesDir = path.join(tempPrefix, 'lib', 'node_modules');
+  const pkgDir = path.join(nodeModulesDir, '@lifan-builds', 'foliofen-cli');
+  await mkdir(pkgDir, { recursive: true });
+  try {
+    const writablePlan = resolveAutoUpdatePlan({ packageRoot: pkgDir, env: {} });
+    assert.equal(writablePlan.eligible, true);
+    assert.equal(writablePlan.installKind, 'npm');
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      await chmod(nodeModulesDir, 0o555);
+      const readOnlyPlan = resolveAutoUpdatePlan({ packageRoot: pkgDir, env: {} });
+      assert.equal(readOnlyPlan.eligible, false);
+      assert.equal(readOnlyPlan.reason, 'not_writable');
+    }
+  } finally {
+    await chmod(nodeModulesDir, 0o755).catch(() => {});
+  }
+});
+
+test('runUpdate upgrades writable _npx/<hash> installs in place and returns manual hint for homebrew', async () => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-run-update-npx-'));
+  const cachePath = path.join(tempDir, 'update-check.json');
+  const npxRoot = path.join(tempDir, '_npx', 'hash1234');
+  const npxPkgRoot = path.join(npxRoot, 'node_modules', '@lifan-builds', 'foliofen-cli');
+  await mkdir(npxPkgRoot, { recursive: true });
+  await writeFile(path.join(npxRoot, 'package.json'), JSON.stringify({ dependencies: {} }), 'utf8');
+
+  writeUpdateCacheFile(cachePath, { checked_ts: 1, latest_version: '0.2.0' });
+  const calls = [];
+  const npxResult = await runUpdate({
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    env: {},
+    readVersion: () => '0.2.0',
+    runCommand: async (bin, args, opts) => {
+      calls.push({ bin, args, cwd: opts.cwd, noAuto: opts.env.FOLIOFEN_NO_AUTO_UPDATE, disableAuto: opts.env.DISABLE_AUTOUPDATER });
+      return { ok: true, exitCode: 0, stdout: 'added 1 package', stderr: '' };
+    },
+  });
+  assert.equal(npxResult.ok, true);
+  assert.equal(npxResult.updated, true);
+  assert.equal(npxResult.install_kind, 'npx');
+  assert.equal(npxResult.new_version, '0.2.0');
+  assert.deepEqual(calls, [
+    {
+      bin: 'npm',
+      args: ['install', '--no-audit', '--no-fund', '--prefix', path.resolve(npxRoot), `${PACKAGE_NAME}@latest`],
+      cwd: path.resolve(npxRoot),
+      noAuto: '1',
+      disableAuto: '1',
+    },
+  ]);
+  assert.equal(existsSync(cachePath), false);
+
+  let brewRan = false;
+  const brewResult = await runUpdate({
+    packageRoot: '/opt/homebrew/Cellar/foliofen-cli/0.1.4/libexec/lib/node_modules/@lifan-builds/foliofen-cli',
+    currentVersion: '0.1.4',
+    cachePath,
+    env: {},
+    pathExists: () => false,
+    runCommand: async () => {
+      brewRan = true;
+      return { ok: true, exitCode: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(brewResult.ok, true);
+  assert.equal(brewResult.updated, false);
+  assert.equal(brewResult.action_required, true);
+  assert.equal(brewResult.install_kind, 'homebrew');
+  assert.equal(brewResult.upgrade_command, 'brew upgrade foliofen-cli');
+  assert.equal(brewRan, false);
+});
+
+test('acquireAutoUpdateLock enforces atomic lockfile exclusivity and recovers stale locks after 15 minutes', async () => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-lock-'));
+  const cachePath = path.join(tempDir, 'update-check.json');
+  const lockPath = getAutoUpdateLockPath({ cachePath });
+  let nowSec = 1_700_000_000;
+
+  const first = acquireAutoUpdateLock(lockPath, { nowFn: () => nowSec });
+  assert.equal(first.acquired, true);
+  assert.equal(first.recoveredStale, false);
+  assert.equal(existsSync(lockPath), true);
+
+  // Active lock blocks concurrent acquire.
+  nowSec += AUTO_UPDATE_LOCK_STALE_SECONDS - 10;
+  const blocked = acquireAutoUpdateLock(lockPath, { nowFn: () => nowSec });
+  assert.equal(blocked.acquired, false);
+  assert.equal(blocked.reason, 'locked');
+
+  // After 15m stale threshold, lock is recovered atomically.
+  nowSec += 20;
+  const recovered = acquireAutoUpdateLock(lockPath, { nowFn: () => nowSec });
+  assert.equal(recovered.acquired, true);
+  assert.equal(recovered.recoveredStale, true);
+
+  recovered.release();
+  assert.equal(existsSync(lockPath), false);
+  releaseAutoUpdateLock(lockPath);
+});
+
+test('maybeTriggerAutoUpdate spawns detached worker once per 6h cooldown and respects opt-out and lockfile', async () => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-trigger-'));
+  const cachePath = path.join(tempDir, 'update-check.json');
+  const npxRoot = path.join(tempDir, '_npx', 'cafebabe');
+  const npxPkgRoot = path.join(npxRoot, 'node_modules', '@lifan-builds', 'foliofen-cli');
+  await mkdir(npxPkgRoot, { recursive: true });
+  await writeFile(path.join(npxRoot, 'package.json'), '{}', 'utf8');
+
+  let nowSec = 1_700_000_000;
+  writeUpdateCacheFile(cachePath, {
+    checked_ts: nowSec,
+    checked_at: '2026-12-01T00:00:00Z',
+    latest_version: '0.2.0',
+  });
+
+  // Disabled via DISABLE_AUTOUPDATER=1
+  const spawns = [];
+  let unrefCalls = 0;
+  const mockSpawn = (command, args, options) => {
+    spawns.push({ command, args, options });
+    return {
+      pid: 4242,
+      unref() {
+        unrefCalls += 1;
+      },
+    };
+  };
+
+  const disabledRes = maybeTriggerAutoUpdate({
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: { DISABLE_AUTOUPDATER: '1' },
+    nowFn: () => nowSec,
+    spawnImpl: mockSpawn,
+  });
+  assert.deepEqual(disabledRes, { triggered: false, reason: 'disabled' });
+  assert.equal(spawns.length, 0);
+
+  // Active lock blocks spawning.
+  const lockPath = getAutoUpdateLockPath({ cachePath });
+  const heldLock = acquireAutoUpdateLock(lockPath, { nowFn: () => nowSec });
+  const lockedRes = maybeTriggerAutoUpdate({
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+    spawnImpl: mockSpawn,
+  });
+  assert.equal(lockedRes.triggered, false);
+  assert.equal(lockedRes.reason, 'locked');
+  heldLock.release();
+
+  // Eligible trigger spawns detached child with recursion-guard env vars.
+  const firstRes = maybeTriggerAutoUpdate({
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+    spawnImpl: mockSpawn,
+  });
+  assert.equal(firstRes.triggered, true);
+  assert.equal(firstRes.pid, 4242);
+  assert.equal(firstRes.install_kind, 'npx');
+  assert.equal(spawns.length, 1);
+  assert.equal(unrefCalls, 1);
+  assert.equal(spawns[0].command, process.execPath);
+  assert.equal(spawns[0].options.detached, true);
+  assert.equal(spawns[0].options.stdio, 'ignore');
+  assert.equal(spawns[0].options.env.FOLIOFEN_NO_AUTO_UPDATE, '1');
+  assert.equal(spawns[0].options.env.FOLIOFEN_NO_UPDATE_CHECK, '1');
+  assert.equal(spawns[0].options.env.DISABLE_AUTOUPDATER, '1');
+  assert.ok(spawns[0].args.includes('--background-apply'));
+
+  // Within 6h cooldown for same version: skipped.
+  nowSec += AUTO_UPDATE_RETRY_COOLDOWN_SECONDS - 60;
+  const cooldownRes = maybeTriggerAutoUpdate({
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+    spawnImpl: mockSpawn,
+  });
+  assert.equal(cooldownRes.triggered, false);
+  assert.equal(cooldownRes.reason, 'cooldown');
+  assert.equal(spawns.length, 1);
+
+  // Newer version bypasses 6h cooldown for previous version.
+  const newerRes = maybeTriggerAutoUpdate({
+    status: { latest_version: '0.2.1' },
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+    spawnImpl: mockSpawn,
+  });
+  assert.equal(newerRes.triggered, true);
+  assert.equal(spawns.length, 2);
+
+  // After 6h cooldown expires for 0.2.1: allowed again.
+  nowSec += AUTO_UPDATE_RETRY_COOLDOWN_SECONDS + 1;
+  const retryRes = maybeTriggerAutoUpdate({
+    status: { latest_version: '0.2.1' },
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+    spawnImpl: mockSpawn,
+  });
+  assert.equal(retryRes.triggered, true);
+  assert.equal(spawns.length, 3);
+});
+
+test('runBackgroundAutoUpdate applies in-place npx prefix upgrade, records cache state, and handles failures cleanly', async () => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-bg-apply-'));
+  const cachePath = path.join(tempDir, 'update-check.json');
+  const npxRoot = path.join(tempDir, '_npx', '11223344');
+  const npxPkgRoot = path.join(npxRoot, 'node_modules', '@lifan-builds', 'foliofen-cli');
+  await mkdir(npxPkgRoot, { recursive: true });
+  await writeFile(path.join(npxRoot, 'package.json'), '{}', 'utf8');
+
+  let nowSec = 1_700_000_000;
+  writeUpdateCacheFile(cachePath, {
+    checked_ts: nowSec,
+    checked_at: '2026-12-01T00:00:00Z',
+    latest_version: '0.3.0',
+  });
+
+  // Simulated failure writes short error and releases lockfile.
+  const failRes = await runBackgroundAutoUpdate({
+    targetVersion: '0.3.0',
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    env: { FOLIOFEN_NO_AUTO_UPDATE: '1' },
+    nowFn: () => nowSec,
+    runCommand: async () => ({ ok: false, exitCode: 1, stdout: '', stderr: 'EAI_AGAIN registry offline' }),
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.updated, false);
+  assert.match(failRes.error, /EAI_AGAIN/);
+  assert.equal(existsSync(getAutoUpdateLockPath({ cachePath })), false);
+  const failedCache = readUpdateCacheFile(cachePath);
+  assert.equal(failedCache.auto_update_attempted_version, '0.3.0');
+  assert.equal(failedCache.auto_update_attempted_ts, nowSec);
+  assert.match(failedCache.auto_update_error, /EAI_AGAIN/);
+
+  // Success clears auto_update_error, sets auto_updated_to, and surfaces via readCachedUpdateStatus.
+  nowSec += AUTO_UPDATE_RETRY_COOLDOWN_SECONDS + 10;
+  const executed = [];
+  const okRes = await runBackgroundAutoUpdate({
+    targetVersion: '0.3.0',
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    env: {},
+    nowFn: () => nowSec,
+    readVersion: () => '0.3.0',
+    runCommand: async (bin, args, opts) => {
+      executed.push({ bin, args, cwd: opts.cwd });
+      return { ok: true, exitCode: 0, stdout: 'up to date', stderr: '' };
+    },
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.updated, true);
+  assert.equal(okRes.auto_updated_to, '0.3.0');
+  assert.equal(existsSync(getAutoUpdateLockPath({ cachePath })), false);
+  assert.deepEqual(executed, [
+    {
+      bin: 'npm',
+      args: ['install', '--no-audit', '--no-fund', '--prefix', path.resolve(npxRoot), `${PACKAGE_NAME}@latest`],
+      cwd: path.resolve(npxRoot),
+    },
+  ]);
+
+  const updatedCache = readUpdateCacheFile(cachePath);
+  assert.equal(updatedCache.auto_updated_to, '0.3.0');
+  assert.equal(updatedCache.auto_update_error, null);
+
+  const statusWhileOld = readCachedUpdateStatus({
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+  });
+  assert.equal(statusWhileOld.auto_update_enabled, true);
+  assert.equal(statusWhileOld.auto_updated_to, '0.3.0');
+
+  // Once running the updated version, auto_updated_to clears to null.
+  const statusAfterRestart = readCachedUpdateStatus({
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.3.0',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+  });
+  assert.equal(statusAfterRestart.auto_updated_to, null);
+
+  // maybePrintUpdateNotice prints background auto-update notice on TTY stderr only.
+  let ttyOut = '';
+  const printed = await maybePrintUpdateNotice({
+    stderr: { isTTY: true, write: (chunk) => { ttyOut += chunk; } },
+    packageRoot: npxPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    allowInTests: true,
+    env: {},
+    nowFn: () => nowSec,
+  });
+  assert.equal(printed, true);
+  assert.match(ttyOut, /Updated foliofen-cli to v0\.3\.0 in the background/);
+});
+
+test('runBackgroundAutoUpdate honors active lock, recovers stale lock, supports global pnpm/yarn, and direct worker CLI exits silently', async () => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-bg-worker-'));
+  const cachePath = path.join(tempDir, 'update-check.json');
+  const lockPath = getAutoUpdateLockPath({ cachePath });
+  const pnpmPkgRoot = path.join(tempDir, 'Library', 'pnpm', 'global', '5', 'node_modules', '@lifan-builds', 'foliofen-cli');
+  await mkdir(pnpmPkgRoot, { recursive: true });
+
+  let nowSec = 1_700_000_000;
+  writeUpdateCacheFile(cachePath, { checked_ts: nowSec, latest_version: '0.4.0' });
+
+  // Active lock prevents concurrent worker execution.
+  const activeLock = acquireAutoUpdateLock(lockPath, { nowFn: () => nowSec });
+  let ranWhileLocked = false;
+  const lockedRes = await runBackgroundAutoUpdate({
+    targetVersion: '0.4.0',
+    packageRoot: pnpmPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    env: {},
+    nowFn: () => nowSec + 60,
+    runCommand: async () => {
+      ranWhileLocked = true;
+      return { ok: true, exitCode: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(lockedRes.ok, false);
+  assert.equal(lockedRes.reason, 'locked');
+  assert.equal(ranWhileLocked, false);
+
+  // Stale lock (>= 15m) is recovered and global pnpm upgrade executes cleanly.
+  const commands = [];
+  const recoveredRes = await runBackgroundAutoUpdate({
+    targetVersion: '0.4.0',
+    packageRoot: pnpmPkgRoot,
+    currentVersion: '0.1.4',
+    cachePath,
+    env: {},
+    nowFn: () => nowSec + AUTO_UPDATE_LOCK_STALE_SECONDS + 30,
+    readVersion: () => '0.4.0',
+    runCommand: async (bin, args) => {
+      commands.push([bin, args]);
+      return { ok: true, exitCode: 0, stdout: 'ok', stderr: '' };
+    },
+  });
+  assert.equal(recoveredRes.ok, true);
+  assert.equal(recoveredRes.updated, true);
+  assert.equal(recoveredRes.install_kind, 'pnpm');
+  assert.deepEqual(commands, [['pnpm', ['add', '-g', `${PACKAGE_NAME}@latest`]]]);
+  assert.equal(existsSync(lockPath), false);
+  activeLock.release();
+
+  // Direct execution of src/core/update.js --background-apply exits silently (git checkout is skipped safely).
+  const { stdout, stderr } = await execFileAsync(
+    process.execPath,
+    [
+      'src/core/update.js',
+      '--background-apply',
+      '--target-version', '9.9.9',
+      '--package-root', REPO_ROOT,
+      '--cache-path', cachePath,
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: { ...process.env, FOLIOFEN_NO_AUTO_UPDATE: '1', FOLIOFEN_NO_UPDATE_CHECK: '1', DISABLE_AUTOUPDATER: '1' },
+    },
+  );
+  assert.equal(stdout, '');
+  assert.equal(stderr, '');
 });

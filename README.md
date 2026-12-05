@@ -54,7 +54,7 @@ foliofen-cli update --check
 foliofen-cli update
 ```
 
-Interactive terminal commands check for new releases at most once every 12 hours (cached in `~/.cache/foliofen-cli/update-check.json`, snoozed for 24 hours per version). Set `FOLIOFEN_NO_UPDATE_CHECK=1` or `NO_UPDATE_NOTIFIER=1` to disable automatic update checks.
+CLI commands and the MCP server check for new releases in the background at most once every 12 hours (cached in `~/.cache/foliofen-cli/update-check.json`, zero clinical data sent) and automatically apply updates in a detached background process for writable `npx`, `npm`, `pnpm`, and `yarn` installs (never touching `git` checkouts, Homebrew formulas, or read-only system prefixes). Set `DISABLE_AUTOUPDATER=1` or `FOLIOFEN_NO_AUTO_UPDATE=1` to disable automatic background installs, or `FOLIOFEN_NO_UPDATE_CHECK=1` / `NO_UPDATE_NOTIFIER=1` to disable update checks altogether.
 
 ## Configure
 
@@ -182,12 +182,14 @@ Example MCP client configuration (`claude_desktop_config.json` / `mcp_config.jso
 {
   "mcpServers": {
     "foliofen": {
-      "command": "foliofen-cli",
-      "args": ["mcp"]
+      "command": "npx",
+      "args": ["-y", "@lifan-builds/foliofen-cli", "mcp"]
     }
   }
 }
 ```
+
+Or if installed globally, use `"command": "foliofen-cli", "args": ["mcp"]`. Keeping bare `npx -y @lifan-builds/foliofen-cli mcp` (without `@latest`) stays offline-safe while background auto-updates refresh the cached install in place.
 
 Read-only tools exposed by `foliofen-cli mcp`:
 
@@ -201,7 +203,7 @@ Read-only tools exposed by `foliofen-cli mcp`:
 | `list_visits` | Summarize recent visit notes, clinicians, highlights, and documented follow-up items |
 | `get_visit_prep_brief` | Generate the complete longitudinal clinical brief (`md` or `json`) and structured visit-prep questions |
 
-`foliofen-cli mcp` is strictly read-only, reads only the configured local store (or built-in synthetic demo store when `--demo` is set), never mutates files on disk, and makes zero network requests. When you connect an external MCP host, that host's privacy and data-handling policy governs any records you query through it.
+`foliofen-cli mcp` is strictly read-only over your health data: it reads only the configured local store (or built-in synthetic demo store when `--demo` is set), never mutates store files on disk, and never sends clinical records over the network. (Optional background update checks fetch only public package version metadata and can be disabled with `DISABLE_AUTOUPDATER=1` or `FOLIOFEN_NO_UPDATE_CHECK=1`.) When you connect an external MCP host, that host's privacy and data-handling policy governs any records you query through it.
 
 ## What stays local
 
