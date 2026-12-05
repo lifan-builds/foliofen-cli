@@ -259,8 +259,8 @@ To publish a release, bump `version` in `package.json`, update `CHANGELOG.md`,
 merge to `main`, and push the matching `v<version>` tag:
 
 ```bash
-git tag v0.1.4
-git push origin v0.1.4
+git tag v0.1.5
+git push origin v0.1.5
 ```
 
 You can also run the workflow manually via `workflow_dispatch` with
