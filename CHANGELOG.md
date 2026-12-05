@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Add zero-latency background auto-update across CLI commands and `foliofen-cli mcp` stdio sessions, with detached npm/Homebrew upgrade workers and opt-out controls (`FOLIOFEN_NO_AUTO_UPDATE` / `FOLIOFEN_NO_UPDATE_CHECK`).
+- Harden clinical lab/summary parsers, MCP stdio input/security boundaries, and canonical zero-`pull_request_target` CLA CI.
+
 ## 0.1.4
 
 - Add `foliofen-cli mcp`, a zero-config local read-only `stdio` MCP server (JSON-RPC 2.0, zero network egress, zero disk writes) exposing `list_records`, `search_records`, `get_record`, `get_lab_trends`, `list_medications`, `list_visits`, and `get_visit_prep_brief`, plus `--demo` and `--patient-label-exact` scope locks.
