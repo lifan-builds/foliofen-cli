@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+enable_free_tier: true
+
+tone_instructions: >
+  Be concise, direct, and privacy-first. Focus on PHI/secret leakage,
+  local-only boundaries, DOM/PDF export correctness, and unwired shims — skip
+  style bikeshedding.
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  poem: false
+  in_progress_fortune: false
+  review_status: true
+  enable_prompt_for_ai_agents: true
+
+  slop_detection:
+    enabled: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+
+  path_filters:
+    - "!package-lock.json"
+    - "!CHANGELOG.md"
+
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        Enforce local-first privacy and export invariants (`PRIVACY.md`):
+        1. Export only records visible in the dedicated browser profile with
+           zero backend calls, telemetry, or embedded LLM/clinical
+           interpretation.
+        2. Never log or commit patient data, credentials, `.env` values,
+           browser profiles, `.awesome-mychart/` stores, or authenticated URLs.
+        3. Flag brittle DOM/PDF parsing assumptions, silent data loss during
+           Markdown/JSONL export, and defensive shims.
+
+    - path: "tests/**"
+      instructions: |
+        Verify tests use synthetic fixtures only and never touch live portals,
+        real browser profiles, or `.awesome-mychart/` stores.
+
+  tools:
+    gitleaks:
+      enabled: true
+    actionlint:
+      enabled: true
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+      - "PRIVACY.md"
+  learnings:
+    scope: "local"
+
+chat:
+  auto_reply: true
