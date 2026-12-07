@@ -235,6 +235,7 @@ records.
 
 ```bash
 npm test
+npm run check:legal
 npm run check:release
 ```
 
@@ -292,8 +293,10 @@ update. Existing exports remain readable.
 
 ## License
 
-Open source under [AGPL-3.0-only](https://github.com/lifan-builds/foliofen-cli/blob/main/LICENSE), with the Section 7 attribution terms in [ATTRIBUTION.md](https://github.com/lifan-builds/foliofen-cli/blob/main/ATTRIBUTION.md). Copies and modified versions must keep this credit in their README and `--version` or About output, mark their changes, and may not use the Foliofen CLI name:
+Open source under [AGPL-3.0-only](https://github.com/lifan-builds/foliofen-cli/blob/main/LICENSE), with the Section 7 attribution terms in [ATTRIBUTION.md](https://github.com/lifan-builds/foliofen-cli/blob/main/ATTRIBUTION.md) and summary in [NOTICE](https://github.com/lifan-builds/foliofen-cli/blob/main/NOTICE). Copies and modified versions must keep this credit in their README and `--version`, About, or MCP `serverInfo` output, mark their changes, and comply with AGPL-3.0 Section 13 (any modified or hosted version offered over a network, including a hosted web app or Remote MCP endpoint, must prominently offer all users the Complete Corresponding Source under `AGPL-3.0-only`):
 
 > Based on Foliofen CLI by lifan-builds (https://github.com/lifan-builds/foliofen-cli)
+
+**Trademarks:** `Foliofen`, `Foliofen CLI`, `foliofen-cli`, and `lifan-builds` are proprietary marks of lifan-builds (see [TRADEMARKS.md](https://github.com/lifan-builds/foliofen-cli/blob/main/TRADEMARKS.md)). No license in this repository grants trademark rights except as required to reproduce the attribution notice above.
 
 Copyright © 2026 [lifan-builds](https://github.com/lifan-builds). Pull requests are welcome under [CONTRIBUTING.md](https://github.com/lifan-builds/foliofen-cli/blob/main/CONTRIBUTING.md) with a one-time [CLA](https://github.com/lifan-builds/foliofen-cli/blob/main/CLA.md). For licensing outside AGPL, open an issue.
