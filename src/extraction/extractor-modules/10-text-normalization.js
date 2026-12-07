@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
     function trimBoilerplateLines(text, category = '') {
         const boilerplatePattern = /^(?:menu|main menu|search|search the menu|clear search field|messaging|home|mychart|results|test results|test results list|visits|appointments and visits|medications|letters|health summary|terms and conditions|non-discrimination|privacy policy|copyright|download|print|back to top|share everywhere|open scheduling|log out|logout|close|close the menu|more|next|previous|additional information|prescription details|refill details|request a refill|remove|how can i help you\??|schedule an appointment|schedule expresscare virtual|cancel an appointment|reschedule an appointment|pay my bill|more options|ask me a question|switch patients|change language|billing|billing summary|insurance|insurance summary|sharing|grace)$/i;
         const actionPattern = /^(?:view|show|hide|expand|collapse|learn more|compare)(?:\s|$)/i;

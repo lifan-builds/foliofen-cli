@@ -85,6 +85,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Run legal checks
+        run: npm run check:legal
+
       - name: Run release checks
         run: npm run check:release
 

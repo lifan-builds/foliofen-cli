@@ -12,12 +12,15 @@ const execFileAsync = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const allowedTopLevel = new Set([
   '.env.example',
+  'ATTRIBUTION.md',
   'CHANGELOG.md',
   'CONTRIBUTING.md',
   'LICENSE',
+  'NOTICE',
   'PRIVACY.md',
   'README.md',
   'SECURITY.md',
+  'TRADEMARKS.md',
   'docs',
   'package.json',
   'scripts',
