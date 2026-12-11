@@ -2,7 +2,7 @@
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -143,6 +143,72 @@ test('extractLabTrends evaluates numeric reference bounds and tabular lab rows w
   const trig = trends.find((t) => t.analyte === 'Triglycerides');
   assert.equal(trig.latest.flag, 'High');
   assert.equal(trig.outOfRange, true);
+});
+
+test('the default brief separates lab histories by patient key, including identical same-day values', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'foliofen-patient-labs-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'store.json');
+  const firstPatient = { key: 'demo-one', label: 'Demo Patient' };
+  const secondPatient = { key: 'demo-two', label: 'Demo Patient' };
+  const records = [
+    { id: 'one-prior', patient: firstPatient, date: '2026-03-01', rawText: 'Sodium 140 mmol/L 134 - 144 mmol/L' },
+    { id: 'two-only', patient: secondPatient, date: '2026-03-08', rawText: 'Sodium 130 mmol/L 134 - 144 mmol/L' },
+    { id: 'one-latest', patient: firstPatient, date: '2026-03-08', rawText: 'Sodium 130 mmol/L 134 - 144 mmol/L' },
+  ].map((record) => ({ ...record, category: 'test-results', title: 'Sodium (Demo Patient)' }));
+  await writeFile(storePath, JSON.stringify({ records }), 'utf8');
+  const cliArgs = [path.join(REPO_ROOT, 'src', 'cli.mjs'), 'brief', '--store', storePath];
+  const { stdout: json } = await execFileAsync(process.execPath, [...cliArgs, '--format', 'json']);
+  const brief = JSON.parse(json);
+  assert.equal(brief.labTrends.length, 2);
+
+  const first = brief.labTrends.find((trend) => trend.patient.key === firstPatient.key);
+  const second = brief.labTrends.find((trend) => trend.patient.key === secondPatient.key);
+  assert.deepEqual(first.patient, firstPatient);
+  assert.deepEqual(first.observations.map((obs) => obs.recordId), ['one-prior', 'one-latest']);
+  assert.equal(first.deltaFromPrevious, -10);
+  assert.equal(first.newlyOutOfRange, true);
+  assert.deepEqual(second.patient, secondPatient);
+  assert.deepEqual(second.observations.map((obs) => obs.recordId), ['two-only']);
+  assert.equal(second.previous, null);
+  assert.equal(second.deltaFromPrevious, null);
+  assert.equal(second.newlyOutOfRange, false);
+
+  const { stdout: markdown } = await execFileAsync(process.execPath, cliArgs);
+  assert.match(markdown, /^\| Patient \| Analyte \|/m);
+  assert.match(markdown, /^\| Demo Patient \(demo-one\) \| Sodium \|.*↓ falling \| 2 \|$/m);
+  assert.match(markdown, /^\| Demo Patient \(demo-two\) \| Sodium \|.*— single \| 1 \|$/m);
+
+  const scoped = await buildClinicalBrief({ storePath, patientKey: firstPatient.key });
+  assert.match(formatClinicalBriefMarkdown(scoped), /^\| Analyte \| Latest \|/m);
+});
+
+test('lab trends use card or record patient labels when keys are missing and keep unidentified results separate', () => {
+  const cards = [
+    { id: 'first', patient: { label: 'Demo Alpha' } },
+    { id: 'second', patient: {} },
+    { id: 'other' },
+    { id: 'unidentified' },
+  ].map((card) => ({ ...card, category: 'test-results', snippet: 'Glucose 90 mg/dL 70 - 99 mg/dL' }));
+  const recordsById = new Map([
+    ['first', { date: '2026-04-01' }],
+    ['second', { date: '2026-04-02', patient: { name: 'Demo Alpha' } }],
+    ['other', { date: '2026-04-02', patient: { label: 'Demo Beta' } }],
+    ['unidentified', { date: '2026-04-02' }],
+  ]);
+  const trends = extractLabTrends({ cards, recordsById });
+  assert.deepEqual(Object.fromEntries(trends.map((trend) => [
+    trend.patient.label,
+    trend.observations.map((obs) => obs.recordId),
+  ])), {
+    'Demo Alpha': ['first', 'second'],
+    'Demo Beta': ['other'],
+    '': ['unidentified'],
+  });
+  const table = formatLabTrendsMarkdownTable(trends);
+  assert.match(table, /^\| Demo Alpha \| Glucose \|/m);
+  assert.match(table, /^\| Demo Beta \| Glucose \|/m);
+  assert.match(table, /^\| Unknown \| Glucose \|/m);
 });
 
 test('readLocalClinicalRecords and buildClinicalBrief work identically across JSON store, JSONL export, and Markdown export without mutating disk', async () => {

@@ -362,6 +362,7 @@ export async function runAgentExportWorkflow(options = {}) {
     recordCount,
     freshnessSafe: freshness.safe,
   });
+  const { duplicateCounts } = exportDownload;
 
   return {
     outputPath,
@@ -393,7 +394,10 @@ export async function runAgentExportWorkflow(options = {}) {
     categoryCounts: countBy(exportDownload.exportedCards, (card) => card.category || 'record'),
     sourceHostCounts: redactSourceHostCounts(exportDownload.exportedCards, filtered.recordsById),
     clinicalDelta: exportDownload.manifest?.clinicalDelta || null,
-    duplicateCounts: exportDownload.duplicateCounts || exportDownload.manifest?.duplicateCounts || null,
+    duplicateCounts: duplicateCounts ? {
+      duplicateKeyCount: duplicateCounts.duplicateKeyCount,
+      totalDuplicateRecords: duplicateCounts.totalDuplicateRecords,
+    } : null,
     safeSummary: createSafeSummary(exportDownload.exportedCards, filtered.recordsById),
     filename: exportDownload.filename,
   };

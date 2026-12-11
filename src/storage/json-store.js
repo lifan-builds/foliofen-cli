@@ -372,7 +372,11 @@ export class JsonMedicalStore {
   }
 
   normalizeRecord(record) {
-    const patient = inferPatientFromStoredRecord(record) || this.normalizePatient(record.patient);
+    const storedPatient = this.normalizePatient(record.patient);
+    const inferredPatient = inferPatientFromStoredRecord(record);
+    const patient = inferredPatient && inferredPatient.name.toLowerCase() !== storedPatient?.name.toLowerCase()
+      ? inferredPatient
+      : storedPatient;
     const normalized = {
       ...record,
       patient,

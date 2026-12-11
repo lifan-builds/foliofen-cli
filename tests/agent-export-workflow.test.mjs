@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -291,6 +292,41 @@ test('runAgentExportWorkflow writes export and returns safe machine-readable sum
   assert.deepEqual(lines.map((line) => line.type), ['manifest', 'record', 'record', 'chunk', 'chunk']);
 
   await assert.rejects(() => readFile(pullStatePath, 'utf8'), /ENOENT/);
+});
+
+test('export jsonl --json-summary reports aggregate duplicate counts without record details', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'foliofen-export-duplicates-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'store.json');
+  const duplicate = {
+    patient: { key: 'fixture-patient-key', label: 'Fixture Patient', relationship: 'self' },
+    category: 'test-results',
+    title: 'Fixture Result',
+    date: '2026-05-01',
+    sourceUrl: 'https://fixture-portal.example.test/results?order=fixture-order',
+    metadata: { analyte: 'Fixture Analyte' },
+    rawText: 'Synthetic result text.',
+  };
+  const records = [
+    { ...duplicate, id: 'first' },
+    { ...duplicate, id: 'second' },
+    { ...duplicate, id: 'third' },
+    { ...duplicate, id: 'later', date: '2026-05-02' },
+  ];
+  await writeFile(storePath, JSON.stringify({ records, indexCards: records }));
+
+  const output = execFileSync(process.execPath, [
+    'src/cli.mjs', 'export', 'jsonl', '--all', '--json-summary',
+    '--store', storePath, '--output', path.join(dir, 'export.jsonl'),
+  ], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+    env: { MYCHART_CLI_HOME: dir, FOLIOFEN_NO_UPDATE_CHECK: '1' },
+  });
+  const summary = JSON.parse(output);
+  assert.equal(summary.recordCount, 2);
+  assert.deepEqual(summary.duplicateCounts, { duplicateKeyCount: 1, totalDuplicateRecords: 2 });
+  assert.doesNotMatch(output, /fixture[- ]patient|fixture-portal|fixture-order|fixture result|fixture analyte|synthetic result text/i);
 });
 
 test('runAgentExportWorkflow implicitly scopes mixed-patient exports and pull-state dates', async () => {
