@@ -12,11 +12,14 @@ export async function loginToMyChartWithEnv(browser, {
   env = process.env,
   timeoutSeconds = DEFAULT_TIMEOUT_SECONDS,
 } = {}) {
+  const mychartUrl = session.mychartUrl || env.AWESOME_MYCHART_URL;
+  const portal = URL.canParse(mychartUrl) ? new URL(mychartUrl) : null;
+  if (portal?.protocol !== 'https:') {
+    throw new Error('Environment login requires a configured HTTPS MyChart portal URL.');
+  }
   const page = await findMyChartPage(browser, session);
   page.setDefaultTimeout(timeoutSeconds * 1000);
-  const credentials = getMyChartCredentialsFromEnv(env, {
-    mychartUrl: session.mychartUrl || page.url(),
-  });
+  const credentials = getMyChartCredentialsFromEnv(env, { mychartUrl });
   if (!credentials.available) {
     throw new Error(`Missing MyChart credential environment variable(s): ${credentials.missing.join(', ')}`);
   }
@@ -27,6 +30,7 @@ export async function loginToMyChartWithEnv(browser, {
   await openMyChartAccessLoginIfNeeded(page);
   await waitForMyChartCredentialFields(page, { timeoutSeconds });
   await fillAndSubmitMyChartLogin(page, {
+    portalOrigin: portal.origin,
     username: credentials.username,
     password: credentials.password,
   });
@@ -182,11 +186,18 @@ export async function waitForMyChartCredentialFields(page, {
   );
 }
 
-async function fillAndSubmitMyChartLogin(page, { username, password } = {}) {
+async function fillAndSubmitMyChartLogin(page, { portalOrigin, username, password } = {}) {
   if (!username || !password) {
     throw new Error('username and password are required.');
   }
-  const result = await page.evaluate(({ username: account, password: secret }) => {
+  // Bind the fill to this document so a later navigation invalidates the handle.
+  const loginDocument = await page.evaluateHandle((expectedOrigin) => {
+    if (location.protocol !== 'https:' || location.origin !== expectedOrigin) {
+      throw new Error('MyChart credential entry requires the configured HTTPS portal origin.');
+    }
+    return document;
+  }, portalOrigin);
+  const result = await loginDocument.evaluate((document, { username: account, password: secret }) => {
     const visible = (element) => {
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
@@ -239,7 +250,7 @@ async function fillAndSubmitMyChartLogin(page, { username, password } = {}) {
     }
 
     return { success: false, error: 'Could not find a login submit button or form.' };
-  }, { username, password });
+  }, { username, password }).finally(() => loginDocument.dispose());
 
   if (!result.success) {
     throw new Error(result.error || 'MyChart login form submission failed.');

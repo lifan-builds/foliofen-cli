@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import { normalizeClinicalDateForRange } from './clinical-dates.js';
+import { getPatientIdentityKey } from './identity.js';
 import { getRecordDisplayText } from './record-browser.js';
 
 const OUT_OF_RANGE_FLAGS = new Set(['high', 'low', 'abnormal', 'critical', 'positive', 'detected']);
@@ -30,30 +31,32 @@ export function extractLabTrends({
   analyte = '',
   onlyOutOfRange = false,
 } = {}) {
-  const byAnalyte = new Map();
+  const byPatientAndAnalyte = new Map();
   const analyteNeedle = String(analyte || '').trim().toLowerCase();
 
   for (const card of cards) {
     const record = recordsById.get(card.id) || {};
     if ((card.category || record.category) !== 'test-results') continue;
+    const patient = {
+      key: record.patient?.key || card.patient?.key || '',
+      label: record.patient?.label || card.patient?.label || record.patient?.name || card.patient?.name || '',
+    };
+    const patientIdentity = getPatientIdentityKey(patient);
     const rawDate = record.date || card.date || '';
     const dateIso = normalizeClinicalDateForRange(rawDate);
     const observations = extractRecordLabObservations(card, record, { rawDate, dateIso });
     for (const obs of observations) {
       if (analyteNeedle && !obs.analyte.toLowerCase().includes(analyteNeedle)) continue;
-      if (!byAnalyte.has(obs.analyteKey)) {
-        byAnalyte.set(obs.analyteKey, {
-          analyte: obs.analyte,
-          analyteKey: obs.analyteKey,
-          observations: [],
-        });
+      const seriesKey = JSON.stringify([patientIdentity, obs.analyteKey]);
+      if (!byPatientAndAnalyte.has(seriesKey)) {
+        byPatientAndAnalyte.set(seriesKey, { patient, observations: [] });
       }
-      byAnalyte.get(obs.analyteKey).observations.push(obs);
+      byPatientAndAnalyte.get(seriesKey).observations.push(obs);
     }
   }
 
   const series = [];
-  for (const entry of byAnalyte.values()) {
+  for (const entry of byPatientAndAnalyte.values()) {
     const sorted = entry.observations
       .slice()
       .sort((a, b) => (a.dateIso || '').localeCompare(b.dateIso || '') || String(a.recordId).localeCompare(String(b.recordId)));
@@ -112,8 +115,9 @@ export function extractLabTrends({
     if (onlyOutOfRange && !outOfRange) continue;
 
     series.push({
-      analyte: latest.analyte || entry.analyte,
-      analyteKey: entry.analyteKey,
+      patient: entry.patient,
+      analyte: latest.analyte,
+      analyteKey: latest.analyteKey,
       units: latest.units || previous?.units || first.units || '',
       referenceRange: latest.referenceRange || previous?.referenceRange || first.referenceRange || '',
       observationCount: deduped.length,

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -60,6 +60,57 @@ test('command-group help exits successfully before accessing the store', () => {
   for (const [group, help] of [['records', 'help'], ['browser', '--help'], ['export', '-h'], ['brief', '--help'], ['mcp', 'help']]) {
     const output = execFileSync(process.execPath, ['src/cli.mjs', group, help, '--store', process.execPath], { encoding: 'utf8' });
     assert.match(output, /^Usage:/);
+  }
+});
+
+test('CLI preserves an empty patient value before --demo', () => {
+  const stdout = execFileSync(process.execPath, [
+    'src/cli.mjs', 'brief', '--patient', '', '--demo', '--json', '--store', devNull,
+  ], { encoding: 'utf8' });
+  const brief = JSON.parse(stdout);
+  assert.equal(brief.demo, true);
+  assert.ok(brief.scope.totalMatchingRecords > 0);
+});
+
+test('CLI records list and show honor --demo independently of the local store', () => {
+  const args = ['--demo', '--json', '--store', devNull];
+  const listed = JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', 'records', 'list', ...args]));
+  assert.ok(listed.length > 0);
+  const [first] = listed;
+  const shown = JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', 'records', 'show', '--id', first.id, ...args]));
+  assert.equal(shown.id, first.id);
+  assert.equal(shown.patient.label, 'Synthetic Demo Patient');
+});
+
+test('CLI brief --json-summary prints only metadata without an output file', () => {
+  for (const format of ['md', 'json']) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [
+      'src/cli.mjs', 'brief', '--demo', '--format', format, '--json-summary',
+    ], { encoding: 'utf8' });
+    assert.equal(status, 0);
+    assert.equal(stderr, '');
+    const { format: summaryFormat, outputPath, ...counts } = JSON.parse(stdout);
+    assert.equal(summaryFormat, format);
+    assert.equal(outputPath, '');
+    assert.deepEqual(Object.keys(counts).sort(), [
+      'labTrendCount', 'medicationCount', 'questionCount', 'recordCount', 'visitCount',
+    ]);
+    assert.ok(Object.values(counts).every((count) => Number.isInteger(count) && count > 0));
+  }
+});
+
+test('CLI export inspect rejects --json-summary without printing the file name or record titles', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'foliofen-inspect-summary-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'Synthetic Patient.jsonl');
+  await writeFile(file, JSON.stringify({ type: 'record', title: 'Synthetic clinical title' }));
+  for (const flags of [[], ['--json']]) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [
+      'src/cli.mjs', 'export', 'inspect', file, ...flags, '--json-summary',
+    ], { encoding: 'utf8' });
+    assert.equal(status, 1);
+    assert.equal(stdout, '');
+    assert.equal(stderr.trim(), '--json-summary is supported by brief, export markdown, and export jsonl.');
   }
 });
 

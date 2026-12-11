@@ -1,14 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
-export function formatLabTrendsMarkdownTable(labTrends = []) {
+import { getPatientIdentityKey } from './identity.js';
+
+export function formatLabTrendsMarkdownTable(labTrends = [], scopedPatients = []) {
   if (!labTrends.length) {
     return 'No structured lab trend components matched the selected window.';
   }
+  const patients = new Map();
+  for (const patient of [...scopedPatients, ...labTrends.map((trend) => trend.patient)]) {
+    if (patient) patients.set(getPatientIdentityKey(patient), patient);
+  }
+  const labelCounts = new Map();
+  for (const { label } of patients.values()) {
+    labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+  }
+  const showPatient = patients.size > 1;
   const header = [
-    '| Analyte | Latest | Reference Range | Flag | Prior | Delta | Trend | Points |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    `| ${showPatient ? 'Patient | ' : ''}Analyte | Latest | Reference Range | Flag | Prior | Delta | Trend | Points |`,
+    `| ${showPatient ? '--- | ' : ''}--- | --- | --- | --- | --- | --- | --- | --- |`,
   ];
   const rows = labTrends.map((trend) => {
+    const { key, label } = trend.patient || {};
+    const patientLabel = label && key && labelCounts.get(label) > 1 ? `${label} (${key})` : label || key || 'Unknown';
+    const patientCell = showPatient ? `${escapeTableCell(patientLabel)} | ` : '';
     const latestUnits = trend.latest.units || trend.units || '';
     const latestUnitSuffix = latestUnits ? ` ${latestUnits}` : '';
     const latestDate = trend.latest.dateIso || trend.latest.date || '';
@@ -25,7 +39,7 @@ export function formatLabTrendsMarkdownTable(labTrends = []) {
       : '—';
     const deltaCell = escapeTableCell(trend.formattedDelta || '—');
     const trendCell = `${trend.arrow} ${trend.direction}`;
-    return `| ${escapeTableCell(trend.analyte)} | ${latestCell} | ${refCell} | ${flagCell} | ${priorCell} | ${deltaCell} | ${trendCell} | ${trend.observationCount} |`;
+    return `| ${patientCell}${escapeTableCell(trend.analyte)} | ${latestCell} | ${refCell} | ${flagCell} | ${priorCell} | ${deltaCell} | ${trendCell} | ${trend.observationCount} |`;
   });
   return [...header, ...rows].join('\n');
 }
@@ -52,7 +66,7 @@ export function formatClinicalBriefMarkdown(brief) {
     '',
     '## Longitudinal Lab Trends',
     '',
-    formatLabTrendsMarkdownTable(brief.labTrends),
+    formatLabTrendsMarkdownTable(brief.labTrends, brief.scope.patients),
     '',
     '## Active Medications & Conditions',
     '',

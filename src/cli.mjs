@@ -54,15 +54,15 @@ function usage() {
   foliofen-cli demo
   foliofen-cli --version
   foliofen-cli update [--check] [--json]
-  foliofen-cli brief [--format md|json] [--days N|--start-date YYYY-MM-DD --end-date YYYY-MM-DD] [--demo] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--output PATH] [--store PATH] [--data-dir PATH]
+  foliofen-cli brief [--format md|json] [--days N|--start-date YYYY-MM-DD --end-date YYYY-MM-DD] [--demo] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--output PATH] [--json-summary] [--store PATH] [--data-dir PATH]
   foliofen-cli mcp [--demo] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--store PATH] [--data-dir PATH]
   foliofen-cli browser start [--visible|--headless] [--profile PATH] [--data-dir PATH] [--url URL]
   foliofen-cli browser check
   foliofen-cli browser validate
   foliofen-cli browser ensure [--headless|--visible] [--validate] [--wait] [--timeout-seconds N] [--profile PATH] [--data-dir PATH] [--url URL]
   foliofen-cli sync [--login] [--categories visits,test-results,imaging] [--require-active-patient TEXT] [--exhaustive] [--max-broad-pages N] [--seed-url URL] [--force] [--max-pages N] [--max-records N] [--switch-patient TEXT]
-  foliofen-cli records list [--patient-label-exact TEXT] [--source-host HOST] [--category TEXT] [--query TEXT] [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--json] [--store PATH] [--data-dir PATH]
-  foliofen-cli records show --id ID [--json] [--store PATH] [--data-dir PATH]
+  foliofen-cli records list [--demo] [--patient-label-exact TEXT] [--source-host HOST] [--category TEXT] [--query TEXT] [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--json] [--store PATH] [--data-dir PATH]
+  foliofen-cli records show --id ID [--demo] [--json] [--store PATH] [--data-dir PATH]
   foliofen-cli export markdown [--sync] [--latest-day|--since-last-pull --pull-state PATH|--days N|--start-date YYYY-MM-DD --end-date YYYY-MM-DD|--all] [--require-active-patient TEXT] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--output PATH|--output-dir PATH] [--json-summary] [--store PATH] [--data-dir PATH]
   foliofen-cli export jsonl [--sync] [--latest-day|--since-last-pull --pull-state PATH|--days N|--start-date YYYY-MM-DD --end-date YYYY-MM-DD|--all] [--require-active-patient TEXT] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--output PATH|--output-dir PATH] [--json-summary] [--store PATH] [--data-dir PATH]
   foliofen-cli export inspect FILE [--json]
@@ -331,6 +331,7 @@ async function commandSync(options) {
 
 async function commandRecords(subcommand, options) {
   const { cards, records, recordsById } = await loadScopedClinicalRecords({
+    demo: options.demo,
     storePath: options.storePath,
     patient: options.patient,
     patientLabelExact: options.patientLabelExact,
@@ -582,25 +583,22 @@ async function commandBrief(options = {}) {
     ? `${JSON.stringify(brief, null, 2)}\n`
     : formatClinicalBriefMarkdown(brief);
 
-  if (options.output) {
-    await writePrivateFile(options.output, content, 'utf8');
-    if (options.jsonSummary) {
-      console.log(JSON.stringify({
-        outputPath: '[private output path]',
-        format,
-        recordCount: brief.scope.totalMatchingRecords,
-        labTrendCount: brief.labTrends.length,
-        medicationCount: brief.medications.length,
-        visitCount: brief.visits.length,
-        questionCount: brief.visitPrepQuestions.length,
-      }, null, 2));
-      return brief;
-    }
+  if (options.output) await writePrivateFile(options.output, content, 'utf8');
+  if (options.jsonSummary) {
+    console.log(JSON.stringify({
+      outputPath: options.output ? '[private output path]' : '',
+      format,
+      recordCount: brief.scope.totalMatchingRecords,
+      labTrendCount: brief.labTrends.length,
+      medicationCount: brief.medications.length,
+      visitCount: brief.visits.length,
+      questionCount: brief.visitPrepQuestions.length,
+    }, null, 2));
+  } else if (options.output) {
     console.log(`Wrote ${format.toUpperCase()} clinical brief (${brief.scope.totalMatchingRecords} record(s)) to ${options.output}`);
-    return brief;
+  } else {
+    process.stdout.write(content);
   }
-
-  process.stdout.write(content);
   return brief;
 }
 
@@ -612,92 +610,52 @@ async function commandMcp(options = {}) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const [command, subcommand, ...rest] = argv;
+  const [command, subcommand] = argv;
   if (command === '--version' || command === '-v') {
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     process.stdout.write(`foliofen-cli ${version}\n${ATTRIBUTION}\nLicense: AGPL-3.0-only with Section 7 attribution terms (ATTRIBUTION.md)\n`);
     return;
   }
-  if (command === '--help' || command === '-h') {
+  const hasSubcommand = ['browser', 'records', 'export'].includes(command);
+  const commandHelp = (hasSubcommand || ['brief', 'mcp', 'update'].includes(command))
+    && ['help', '--help', '-h'].includes(subcommand);
+  if (!command || command === '--help' || command === '-h' || commandHelp) {
     process.stdout.write(usage());
     return;
   }
-  if (!command) {
-    process.stdout.write(usage());
-    return;
-  }
-  if (command === 'update') {
-    if (['help', '--help', '-h'].includes(subcommand)) {
-      process.stdout.write(usage());
-      return;
-    }
-    const updateOptions = parseOptions([subcommand, ...rest].filter(Boolean));
-    if (updateOptions.help) {
-      process.stdout.write(usage());
-      return;
-    }
-    return commandUpdate(updateOptions);
-  }
-  if (command === 'brief') {
-    if (['help', '--help', '-h'].includes(subcommand)) {
-      process.stdout.write(usage());
-      return;
-    }
-    const briefOptions = parseOptions([subcommand, ...rest].filter(Boolean));
-    if (briefOptions.help) {
-      process.stdout.write(usage());
-      return;
-    }
-    if (!briefOptions.demo) applyRuntimePathDefaults(briefOptions);
-    if (briefOptions.demo) return commandBrief(briefOptions);
-    const isJson = Boolean(
-      briefOptions.json
-      || briefOptions.jsonSummary
-      || String(briefOptions.format || '').trim().toLowerCase() === 'json',
-    );
-    return withInteractiveUpdateNotice(isJson, () => commandBrief(briefOptions));
-  }
-  if (command === 'mcp') {
-    if (['help', '--help', '-h'].includes(subcommand)) {
-      process.stdout.write(usage());
-      return;
-    }
-    const mcpOptions = parseOptions([subcommand, ...rest].filter(Boolean));
-    if (mcpOptions.help) {
-      process.stdout.write(usage());
-      return;
-    }
-    if (!mcpOptions.demo) applyRuntimePathDefaults(mcpOptions);
-    return commandMcp(mcpOptions);
-  }
-  if (command === 'sync') {
-    const syncOptions = applyRuntimePathDefaults(parseOptions([subcommand, ...rest].filter(Boolean)));
-    if (syncOptions.help) {
-      process.stdout.write(usage());
-      return;
-    }
-    return withInteractiveUpdateNotice(Boolean(syncOptions.json || syncOptions.jsonSummary), () => commandSync(syncOptions));
-  }
-  if (command === 'demo') {
-    const demoOptions = parseOptions([subcommand, ...rest].filter(Boolean));
-    if (demoOptions.help) {
-      process.stdout.write(usage());
-      return;
-    }
-    process.stdout.write(`${formatSyntheticDemo()}\n`);
-    if (process.stdout.isTTY) process.stdout.write(`\n${GITHUB_STAR_LINE}\n`);
-    return;
-  }
-  if (['browser', 'records', 'export'].includes(command) && ['help', '--help', '-h'].includes(subcommand)) {
-    process.stdout.write(usage());
-    return;
-  }
-  const options = applyRuntimePathDefaults(parseOptions(rest));
+  const options = parseOptions(argv.slice(hasSubcommand ? 2 : 1));
   if (options.help) {
     process.stdout.write(usage());
     return;
   }
+  const supportsJsonSummary = command === 'brief'
+    || (command === 'export' && ['markdown', 'jsonl'].includes(subcommand));
+  if (options.jsonSummary && !supportsJsonSummary) {
+    throw new Error('--json-summary is supported by brief, export markdown, and export jsonl.');
+  }
+  if (command === 'update') return commandUpdate(options);
+  if (command === 'brief') {
+    if (options.demo) return commandBrief(options);
+    applyRuntimePathDefaults(options);
+    const isJson = Boolean(
+      options.json
+      || options.jsonSummary
+      || String(options.format || '').trim().toLowerCase() === 'json',
+    );
+    return withInteractiveUpdateNotice(isJson, () => commandBrief(options));
+  }
+  if (command === 'mcp') {
+    if (!options.demo) applyRuntimePathDefaults(options);
+    return commandMcp(options);
+  }
+  if (command === 'demo') {
+    process.stdout.write(`${formatSyntheticDemo()}\n`);
+    if (process.stdout.isTTY) process.stdout.write(`\n${GITHUB_STAR_LINE}\n`);
+    return;
+  }
+  applyRuntimePathDefaults(options);
   const jsonOutput = Boolean(options.json || options.jsonSummary);
+  if (command === 'sync') return withInteractiveUpdateNotice(jsonOutput, () => commandSync(options));
   if (command === 'browser') return withInteractiveUpdateNotice(jsonOutput, () => commandBrowser(subcommand, options));
   if (command === 'records') return withInteractiveUpdateNotice(jsonOutput, () => commandRecords(subcommand, options));
   if (command === 'export') return withInteractiveUpdateNotice(jsonOutput, () => commandExport(subcommand, options));

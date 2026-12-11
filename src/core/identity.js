@@ -42,13 +42,16 @@ export function normalizePatient(value) {
     const canonicalKey = relationship
         ? hashText(`${name.toLowerCase()}\n${relationship.toLowerCase()}`)
         : hashText(name.toLowerCase());
-    const key = relationship ? (value.key || canonicalKey) : canonicalKey;
     return {
-        key,
+        key: value.key || canonicalKey,
         name,
         label: value.label || (relationship ? `${name} (${relationship})` : name),
         relationship,
     };
+}
+
+export function getPatientIdentityKey({ key, label }) {
+    return key ? `key:${key}` : `label:${String(label || '').replace(/\s+/g, ' ').trim().toLowerCase()}`;
 }
 
 export function createSourceUrlKey(sourceUrl = '') {
