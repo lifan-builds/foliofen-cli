@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6
+
+- Check the portal origin before authentication and protect private data in JSON summaries.
+- Keep lab trends separate for each patient.
+- Add automated legal checks and a synthetic end-to-end verification suite.
+
 ## 0.1.5
 
 - Add zero-latency background auto-update across CLI commands and `foliofen-cli mcp` stdio sessions, with detached npm/Homebrew upgrade workers and opt-out controls (`FOLIOFEN_NO_AUTO_UPDATE` / `FOLIOFEN_NO_UPDATE_CHECK`).
