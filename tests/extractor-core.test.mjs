@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-import {
+process.env.MYCHART_CLI_HOME ||= path.join(os.tmpdir(), 'foliofen-cli-unit-synthetic');
+const {
   buildExtractorInjectionSource,
   createIndexCard,
   detectCategoryFromUrl,
@@ -15,7 +18,7 @@ import {
   extractRecordsFromDocument,
   normalizePatient,
   normalizeText,
-} from '../src/browser/sync-runner.js';
+} = await import('../src/browser/sync-runner.js');
 
 test('extractor injection source installs the browser API without a build step', () => {
   const previous = globalThis.MyChartExtractorCore;

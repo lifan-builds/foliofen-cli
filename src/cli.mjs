@@ -254,7 +254,7 @@ async function ensureBrowserHarness(options = {}) {
 
 function printSyncProgress(progress) {
   console.error(
-    `Sync: ${progress.current || 'running'}; pages ${progress.pagesVisited || 0}/${progress.pagesPlanned || 0}; records ${progress.recordsSaved || 0}; errors ${(progress.errors || []).length}`,
+    `Sync: running; pages ${progress.pagesVisited || 0}/${progress.pagesPlanned || 0}; records ${progress.recordsSaved || 0}; errors ${(progress.errors || []).length}`,
   );
 }
 
