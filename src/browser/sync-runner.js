@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -24,8 +24,50 @@ import {
 import { JsonMedicalStore } from '../storage/json-store.js';
 import { enrichExternalScanAttachments } from './document-attachments.js';
 
-const require = createRequire(import.meta.url);
-const { buildExtractorInjectionSource } = require('../extraction/extractor-core.js');
+const EXTRACTOR_MODULE_FILES = [
+  '00-shell-and-targets.js',
+  '10-text-normalization.js',
+  '20-record-parser.js',
+  '30-record-quality.js',
+  '40-dom-extraction.js',
+  '50-links-and-api.js',
+];
+
+export function buildExtractorInjectionSource() {
+  return EXTRACTOR_MODULE_FILES
+    .map((file) => readFileSync(new URL(`../extraction/extractor-modules/${file}`, import.meta.url), 'utf8'))
+    .join('\n');
+}
+
+function loadExtractorApi() {
+  const moduleRef = { exports: {} };
+  const previous = globalThis.MyChartExtractorCore;
+  const runner = new Function(
+    'module',
+    'exports',
+    `${buildExtractorInjectionSource()}\nreturn module.exports || globalThis.MyChartExtractorCore;`,
+  );
+  const api = runner(moduleRef, moduleRef.exports);
+  if (previous) globalThis.MyChartExtractorCore = previous;
+  else delete globalThis.MyChartExtractorCore;
+  return api;
+}
+
+const extractorApi = loadExtractorApi();
+
+export const {
+  collectMeaningfulLinks,
+  createIndexCard,
+  detectCategoryFromUrl,
+  detectPatientContext,
+  extractMyChartRecordsFromText,
+  extractRecordsFromDocument,
+  getDeepSyncTargets,
+  inferRecordTypeFromText,
+  normalizePatient,
+  normalizeText,
+} = extractorApi;
+
 const EXTRACTOR_SOURCE = buildExtractorInjectionSource();
 
 const MAX_VISIT_NOTE_FRAMES = 8;
@@ -330,7 +372,7 @@ function replaceRecordIdDate(id = '', date = '') {
   return String(id).replace(/(:visits:)[^:]+(:)/, `$1${date}$2`);
 }
 
-function createIndexCard(record) {
+function createMergedIndexCard(record) {
   return {
     id: record.id,
     category: record.category,
@@ -389,7 +431,7 @@ function mergeVisitFrameExtractions({ extraction, frameExtractions = [], noteHea
     ...nonVisitNotes,
   ];
   const recordsById = new Map(mergedRecords.filter((record) => record.id).map((record) => [record.id, record]));
-  const indexCards = [...recordsById.values()].map(createIndexCard);
+  const indexCards = [...recordsById.values()].map(createMergedIndexCard);
 
   return {
     ...extraction,

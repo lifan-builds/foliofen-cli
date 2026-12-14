@@ -3,13 +3,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const {
+import {
   extractMyChartRecordsFromText,
   extractRecordsFromDocument,
-} = require('../src/extraction/extractor-core.js');
+} from '../src/browser/sync-runner.js';
 
 function makeDocumentFromMainText(text, href) {
   const main = {

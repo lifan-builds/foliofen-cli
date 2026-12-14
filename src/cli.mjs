@@ -215,8 +215,7 @@ function sanitizeStatusText(value = '') {
 async function ensureBrowserHarness(options = {}) {
   if (options.profileDir) process.env.AWESOME_MYCHART_PROFILE_DIR = options.profileDir;
   const requireAuth = options.validate !== false;
-  let launched = null;
-  let validation = await validateLiveHarness({
+  const validateHarness = () => validateLiveHarness({
     requireAuth,
     profileDir: options.profileDir,
   }).catch((error) => ({
@@ -230,6 +229,8 @@ async function ensureBrowserHarness(options = {}) {
     endpoint: '',
     mychartTabs: [],
   }));
+  let launched = null;
+  let validation = await validateHarness();
 
   if (!validation.browserOk) {
     launched = await launchLiveHarness({
@@ -242,26 +243,19 @@ async function ensureBrowserHarness(options = {}) {
   const timeoutMs = (options.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS) * 1000;
   const startedAt = Date.now();
   do {
-    validation = await validateLiveHarness({
-      requireAuth,
-      profileDir: options.profileDir,
-    }).catch((error) => ({
-      ok: false,
-      browserOk: false,
-      mychartOpen: false,
-      authStatus: 'unreachable',
-      patientContext: null,
-      needsMfa: false,
-      errors: [error.message],
-      endpoint: '',
-      mychartTabs: [],
-    }));
+    validation = await validateHarness();
     if (validation.ok || !options.wait) break;
     await new Promise((resolve) => setTimeout(resolve, 1000));
   } while (Date.now() - startedAt < timeoutMs);
 
   await launched?.browser?.disconnect();
   return { started: Boolean(launched), launched, validation };
+}
+
+function printSyncProgress(progress) {
+  console.error(
+    `Sync: ${progress.current || 'running'}; pages ${progress.pagesVisited || 0}/${progress.pagesPlanned || 0}; records ${progress.recordsSaved || 0}; errors ${(progress.errors || []).length}`,
+  );
 }
 
 export function detachLaunchedBrowserForOneShot(launched) {
@@ -319,11 +313,7 @@ async function commandSync(options) {
       storePath: options.storePath,
       attachmentsDir: options.attachmentsDir || DEFAULT_ATTACHMENTS_DIR,
       timeoutSeconds: options.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS,
-      onProgress: (progress) => {
-        console.error(
-          `Sync: ${progress.current || 'running'}; pages ${progress.pagesVisited || 0}/${progress.pagesPlanned || 0}; records ${progress.recordsSaved || 0}; errors ${(progress.errors || []).length}`,
-        );
-      },
+      onProgress: printSyncProgress,
     });
     console.log(JSON.stringify(status, null, 2));
   });
@@ -385,11 +375,7 @@ async function commandExport(subcommand, options) {
     ...options,
     format: subcommand,
     outputPath: options.output,
-    onSyncProgress: (progress) => {
-      console.error(
-        `Sync: ${progress.current || 'running'}; pages ${progress.pagesVisited || 0}/${progress.pagesPlanned || 0}; records ${progress.recordsSaved || 0}; errors ${(progress.errors || []).length}`,
-      );
-    },
+    onSyncProgress: printSyncProgress,
     onSyncRetry: ({ attempt, error }) => {
       console.error(`Sync transient browser-frame error; retry ${attempt}: ${error.message}`);
     },
@@ -602,13 +588,6 @@ async function commandBrief(options = {}) {
   return brief;
 }
 
-async function commandMcp(options = {}) {
-  return runStdioMcpServer({
-    ...options,
-    storePath: options.storePath || options.input,
-  });
-}
-
 export async function main(argv = process.argv.slice(2)) {
   const [command, subcommand] = argv;
   if (command === '--version' || command === '-v') {
@@ -646,7 +625,10 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (command === 'mcp') {
     if (!options.demo) applyRuntimePathDefaults(options);
-    return commandMcp(options);
+    return runStdioMcpServer({
+      ...options,
+      storePath: options.storePath || options.input,
+    });
   }
   if (command === 'demo') {
     process.stdout.write(`${formatSyntheticDemo()}\n`);

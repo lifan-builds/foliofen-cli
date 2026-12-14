@@ -3,10 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const {
+import {
   buildExtractorInjectionSource,
   createIndexCard,
   detectCategoryFromUrl,
@@ -18,7 +15,7 @@ const {
   extractRecordsFromDocument,
   normalizePatient,
   normalizeText,
-} = require('../src/extraction/extractor-core.js');
+} from '../src/browser/sync-runner.js';
 
 test('extractor injection source installs the browser API without a build step', () => {
   const previous = globalThis.MyChartExtractorCore;
