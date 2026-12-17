@@ -11,6 +11,28 @@ const AGENT_JSONL_SCHEMA_VERSION = 1;
 const DEFAULT_AGENT_CHUNK_SIZE = 3000;
 const DEFAULT_AGENT_CHUNK_OVERLAP = 300;
 
+export function parseAgentJsonlLines(content) {
+  const lines = [];
+  for (const raw of String(content || '').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    try {
+      lines.push(JSON.parse(line));
+    } catch (error) {
+      throw new Error(`Invalid JSONL at line ${lines.length + 1}: ${error.message}`);
+    }
+  }
+  const manifests = [];
+  const records = [];
+  const chunks = [];
+  for (const line of lines) {
+    if (line.type === 'manifest') manifests.push(line);
+    else if (line.type === 'record') records.push(line);
+    else if (line.type === 'chunk') chunks.push(line);
+  }
+  return { manifests, records, chunks };
+}
+
 export function buildAgentJsonlExport({
   generatedAt = new Date().toISOString(),
   cards = [],
@@ -48,7 +70,7 @@ export function buildAgentJsonlExport({
     recordCount: recordLines.length,
     chunkCount: chunkLines.length,
     syncMetadata: sanitizeSyncMetadata(syncMetadata),
-    clinicalDelta: buildClinicalDeltaReport(deduped.cards, recordsById, { startDate, endDate, all }),
+    clinicalDelta: buildClinicalDeltaReport(recordLines, { startDate, endDate, all }),
     duplicateCounts: deduped.duplicateCounts,
   };
   const lines = [manifest, ...recordLines, ...chunkLines].map((line) => JSON.stringify(line));
@@ -204,7 +226,7 @@ function scoreDuplicateCandidate({ card = {}, record = {} } = {}) {
   ];
 }
 
-function buildClinicalDeltaReport(cards = [], recordsById = new Map(), {
+function buildClinicalDeltaReport(recordLines, {
   startDate = '',
   endDate = '',
   all = false,
@@ -218,9 +240,7 @@ function buildClinicalDeltaReport(cards = [], recordsById = new Map(), {
     repeatedClinicalDate: startDate && endDate && startDate < endDate ? startDate : '',
     latestClinicalDate: '',
   };
-  for (const card of cards) {
-    const record = recordsById.get(card.id) || {};
-    const dateIso = normalizeClinicalDateForRange(card.date || record.date || '');
+  for (const { dateIso } of recordLines) {
     if (!dateIso) continue;
     if (!report.latestClinicalDate || dateIso > report.latestClinicalDate) report.latestClinicalDate = dateIso;
     if (startDate && dateIso < startDate) report.lateRecordsFromPriorDate += 1;

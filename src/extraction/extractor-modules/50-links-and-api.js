@@ -8,7 +8,7 @@
             return /\/app\/test-results\/details/i.test(parsed.pathname)
                 || /\/clinical\/testresults/i.test(parsed.pathname) && parsed.searchParams.has('component')
                 || /\/app\/test-results\/?$/i.test(parsed.pathname) && hasResultIdentifier;
-        } catch (error) {
+        } catch {
             return false;
         }
     }
@@ -39,7 +39,7 @@
                 && target.pathname === source.pathname
                 && target.search === source.search;
             return samePage && Boolean(target.hash);
-        } catch (error) {
+        } catch {
             return false;
         }
     }

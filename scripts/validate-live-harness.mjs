@@ -5,8 +5,6 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import puppeteer from 'puppeteer-core';
-
 import {
   DEFAULT_LIVE_HARNESS_PORT,
   createLiveHarnessEndpoint,
@@ -68,6 +66,7 @@ async function inspectOperationalMyChartState({ endpoint, mychartTabs = [] } = {
 
   let browser;
   try {
+    const { default: puppeteer } = await import('puppeteer-core');
     browser = await puppeteer.connect({ browserURL: endpoint });
     const pages = await browser.pages();
     const mychartPages = pages.filter((page) => /mychart/i.test(page.url()));

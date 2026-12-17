@@ -2,6 +2,7 @@
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import { readFile } from 'node:fs/promises';
 
+import { parseAgentJsonlLines } from './agent-jsonl-export.js';
 import { normalizeClinicalDateForRange } from './clinical-dates.js';
 
 export async function inspectAgentJsonlExportFile(file) {
@@ -10,20 +11,7 @@ export async function inspectAgentJsonlExportFile(file) {
 }
 
 export function inspectAgentJsonlExportContent(content = '', { file = '' } = {}) {
-  const parsedLines = String(content || '')
-    .split(/\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line, index) => {
-      try {
-        return JSON.parse(line);
-      } catch (error) {
-        throw new Error(`Invalid JSONL at line ${index + 1}: ${error.message}`);
-      }
-    });
-  const manifests = parsedLines.filter((line) => line.type === 'manifest');
-  const records = parsedLines.filter((line) => line.type === 'record');
-  const chunks = parsedLines.filter((line) => line.type === 'chunk');
+  const { manifests, records, chunks } = parseAgentJsonlLines(content);
   const dates = records
     .map((record) => record.dateIso || normalizeClinicalDateForRange(record.date || ''))
     .filter(Boolean)

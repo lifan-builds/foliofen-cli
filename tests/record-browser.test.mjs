@@ -93,6 +93,19 @@ test('summarizeRecordDisplayQuality flags unclear records without exposing text'
   );
 });
 
+test('sorting resolves date ties by extraction time then input order without mutating cards', () => {
+  const cards = [
+    { id: 'first', date: 'Apr 03, 2026', extractedAt: '2026-04-04' },
+    { id: 'fallback', extractedAt: '2026-04-02' },
+    { id: 'latest', date: '04/03/26', extractedAt: '2026-04-05' },
+    { id: 'second', date: '2026-04-03', extractedAt: '2026-04-04' },
+  ].map(Object.freeze);
+  Object.freeze(cards);
+  const state = createRecordBrowserState({ cards });
+  assert.deepEqual(state.cards.map((card) => card.id), ['latest', 'first', 'second', 'fallback']);
+  assert.equal(state.selectedCard, cards[2]);
+});
+
 test('record browser displays cleaned clinical note view by default', () => {
   const card = {
     category: 'visits',

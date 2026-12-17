@@ -7,6 +7,7 @@ import {
   buildAgentJsonlExport,
   chunkText,
 } from '../src/core/agent-jsonl-export.js';
+import { parseAgentJsonlRecords } from '../src/core/record-exports.js';
 import { inspectAgentJsonlExportContent } from '../src/core/export-inspect.js';
 
 test('buildAgentJsonlExport emits manifest, record, and chunk JSONL lines', () => {
@@ -256,3 +257,26 @@ test('chunkText is deterministic and overlaps long note chunks', () => {
 function parseJsonl(content) {
   return content.trim().split('\n').map((line) => JSON.parse(line));
 }
+
+test('JSONL import and inspection preserve nonblank line numbers and first manifest semantics', () => {
+  const content = [
+    { type: 'chunk', recordId: 'lab', chunkIndex: 1, charStart: 3, text: 'de' },
+    { type: 'manifest', generatedAt: '2026-01-01', recordCount: 1 },
+    { type: 'record', recordId: 'lab', title: 'First' },
+    { type: 'record', recordId: 'lab', title: 'Second' },
+    { type: 'manifest', generatedAt: '2026-01-02', recordCount: 2 },
+    { type: 'chunk', recordId: 'lab', chunkIndex: 0, charStart: 0, text: 'abcd' },
+  ].map((row) => JSON.stringify(row)).join('\r\n \r\n');
+  const { records } = parseAgentJsonlRecords(content);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].title, 'First');
+  assert.equal(records[0].extractedAt, '2026-01-01');
+  assert.equal(records[0].rawText, 'abcde');
+  const inspection = inspectAgentJsonlExportContent(content);
+  assert.equal(inspection.manifestCount, 2);
+  assert.equal(inspection.manifestRecordCount, 1);
+  assert.equal(inspection.recordCount, 2);
+  for (const parse of [parseAgentJsonlRecords, inspectAgentJsonlExportContent]) {
+    assert.throws(() => parse(content + '\n\nbad'), /Invalid JSONL at line 7/);
+  }
+});

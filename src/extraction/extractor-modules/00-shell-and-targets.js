@@ -59,7 +59,7 @@
         try {
             const parsed = new URL(url || DEFAULT_MYCHART_HOME_URL, DEFAULT_MYCHART_HOME_URL);
             if (/^(?:imaging|radiology|xray|x-ray)$/i.test(parsed.searchParams.get('category') || '')) return 'imaging';
-        } catch (error) {
+        } catch {
             // Keep path-based classification when the URL is unavailable.
         }
         if (path.includes('test-results') || path.includes('testresults')) return 'test-results';
@@ -153,7 +153,7 @@
             try {
                 href = new URL(hrefValue, currentUrl || DEFAULT_MYCHART_HOME_URL).href;
                 parsed = new URL(href);
-            } catch (error) {
+            } catch {
                 continue;
             }
             if (!/mode=proxyswitch/i.test(parsed.search) || !/switchcontext/i.test(parsed.search)) continue;

@@ -59,7 +59,7 @@ export function createSourceUrlKey(sourceUrl = '') {
         const parsed = new URL(sourceUrl);
         parsed.hash = '';
         return parsed.href;
-    } catch (error) {
+    } catch {
         return String(sourceUrl || '');
     }
 }
@@ -74,7 +74,7 @@ export function createVisitCsnKey(sourceUrl = '') {
         const csn = parsed.searchParams.get('csn');
         if (!csn || !/\/app\/visits\/(?:past-details|note)/i.test(parsed.pathname)) return '';
         return `${parsed.origin}/visit-csn/${csn}`;
-    } catch (error) {
+    } catch {
         return '';
     }
 }
@@ -82,16 +82,15 @@ export function createVisitCsnKey(sourceUrl = '') {
 export function isPastVisitDetailSource(sourceUrl = '') {
     try {
         return /\/app\/visits\/past-details/i.test(new URL(sourceUrl).pathname);
-    } catch (error) {
+    } catch {
         return false;
     }
 }
 
 export function isVisitDetailSource(sourceUrl = '') {
     try {
-        return /\/app\/visits\/(?:past-details|note)/i.test(new URL(sourceUrl).pathname)
-            || /visitdetails/i.test(new URL(sourceUrl).pathname);
-    } catch (error) {
+        return /\/app\/visits\/(?:past-details|note)|visitdetails/i.test(new URL(sourceUrl).pathname);
+    } catch {
         return false;
     }
 }

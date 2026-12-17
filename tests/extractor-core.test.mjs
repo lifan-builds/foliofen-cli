@@ -1775,3 +1775,21 @@ test('inferRecordTypeFromText separates visit notes from visit summaries', () =>
   assert.equal(inferRecordTypeFromText('Office Visit\nMay 1, 2026', 'visits'), 'visit');
   assert.equal(inferRecordTypeFromText('Comprehensive Metabolic Panel\nFinal result', 'test-results'), 'test-result');
 });
+
+test('linked results examine a shared ancestor once per document extraction', () => {
+  const links = ['First', 'Second'].map((textContent) => makeLink({ textContent }));
+  const main = makeElement({ innerText: 'Apr 13, 2026', children: links });
+  const query = main.querySelectorAll;
+  let scans = 0;
+  main.querySelectorAll = (selector) => {
+    if (selector === 'a, button, [aria-label], [title]') scans += 1;
+    return query(selector);
+  };
+  const doc = { body: main, querySelector: () => main, querySelectorAll: () => [] };
+  const location = { href: 'https://example.test/mychart/app/test-results' };
+  extractRecordsFromDocument(doc, location);
+  assert.equal(scans, 1);
+  main.innerText = 'Apr 14, 2026';
+  extractRecordsFromDocument(doc, location);
+  assert.equal(scans, 2);
+});

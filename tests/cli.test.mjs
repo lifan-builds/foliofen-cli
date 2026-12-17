@@ -9,7 +9,7 @@ import test from 'node:test';
 
 import { detachLaunchedBrowserForOneShot, main } from '../src/cli.mjs';
 
-test('CLI --version prints the AGPL attribution', async () => {
+async function captureCliOutput(args) {
   let output = '';
   const originalWrite = process.stdout.write;
   process.stdout.write = (chunk) => {
@@ -17,27 +17,20 @@ test('CLI --version prints the AGPL attribution', async () => {
     return true;
   };
   try {
-    await main(['--version']);
+    await main(args);
+    return output;
   } finally {
     process.stdout.write = originalWrite;
   }
+}
 
+test('CLI --version prints the AGPL attribution', async () => {
+  const output = await captureCliOutput(['--version']);
   assert.match(output, /Based on Foliofen CLI by lifan-builds \(https:\/\/github\.com\/lifan-builds\/foliofen-cli\)/);
 });
 
 test('CLI help advertises agent-facing commands', async () => {
-  let output = '';
-  const originalWrite = process.stdout.write;
-  process.stdout.write = (chunk) => {
-    output += chunk;
-    return true;
-  };
-  try {
-    await main(['--help']);
-  } finally {
-    process.stdout.write = originalWrite;
-  }
-
+  const output = await captureCliOutput(['--help']);
   assert.match(output, /browser start/);
   assert.match(output, /browser ensure/);
   assert.match(output, /brief \[--format md\|json\]/);

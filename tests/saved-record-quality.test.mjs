@@ -501,3 +501,19 @@ test('sanitizeStoredVisitTitle prefers authored progress note titles', () => {
 
   assert.equal(record.title, 'Progress Notes signed by Jordan I. Clinician, ARNP at 05/09/26 2202');
 });
+
+test('embedded lab matches stay scoped to patient and day and never suppress other notes', () => {
+  const visit = {
+    id: 'first', category: 'visits', patient: { label: 'Demo Patient' },
+    rawText: 'Recent Results\nCBC WITH DIFFERENTIAL\nCollection Time: 05/09/26\nResult Value Ref Range\nWBC 8 K/uL',
+  };
+  const lab = { id: 'lab', category: 'test-results', patient: visit.patient, date: 'May 9, 2026', title: 'CBC (Final)' };
+  const other = { ...visit, id: 'second' };
+  const derive = (stored) => augmentRecordsWithDerivedTestResults([visit, other, stored])
+    .slice(3).map((record) => record.derivedFrom.recordId);
+  assert.deepEqual(derive(lab), []);
+  assert.deepEqual(derive({ ...lab, date: 'May 8, 2026' }), ['first', 'second']);
+  assert.deepEqual(derive({ ...lab, patient: { key: 'different', label: 'Demo Patient' } }), ['first', 'second']);
+  assert.deepEqual(derive({ ...lab, title: '(Final)' }), ['first', 'second']);
+  assert.deepEqual(derive({ ...lab, title: 'CBC with differential panel' }), []);
+});

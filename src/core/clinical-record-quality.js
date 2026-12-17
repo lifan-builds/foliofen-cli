@@ -2,7 +2,7 @@
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import { isVisitDetailSource } from './identity.js';
 
-const VISIT_NOTE_READY_PATTERN = [
+const VISIT_NOTE_READY_PATTERN = new RegExp([
     'preoperative diagnosis',
     'postoperative diagnosis',
     'operative findings',
@@ -58,7 +58,7 @@ const VISIT_NOTE_READY_PATTERN = [
     'medications\\s*:',
     'plan\\s*:',
     'instructions?\\s*:',
-].join('|');
+].join('|'), 'i');
 
 export const VISIT_NOTE_MIN_TEXT_LENGTH = 500;
 
@@ -66,7 +66,7 @@ const MYCHART_SHELL_PATTERN =
     /<meta\s+http-equiv=["']refresh["'][^>]+\/mychart\/nojs\.asp|InitialBodyClass|--cnp-primary-main|EpicPx\.ReactContext|--primary-main|WP\.Strings\.getNamespace|top\.location\s*=\s*["']\/mychart\/Home\/LogOut|if\s*\(\s*typeof\s+WP\s*===\s*['"]undefined['"]\s*\)/i;
 
 export function hasStoredVisitNoteSubstance(text = '') {
-    return new RegExp(VISIT_NOTE_READY_PATTERN, 'i').test(text || '');
+    return VISIT_NOTE_READY_PATTERN.test(text || '');
 }
 
 export function hasClinicalVisitNoteText(text) {
@@ -156,29 +156,18 @@ export function sanitizeStoredVisitTitle(title = '', rawText = '') {
 export function isInvalidStoredVisitShell(item = {}) {
     if (item.category && item.category !== 'visits') return false;
     const text = [item.title, item.summary, item.rawText, item.snippet].filter(Boolean).join('\n');
-    return MYCHART_SHELL_PATTERN.test(text)
-        || isStoredVisitListShell(item, text)
-        || isStoredVisitDetailShell(item, text)
-        || isStoredVisitNoteShell(item, text)
-        || isOversizedVisitShell(text);
-}
-
-function isStoredVisitListShell(item = {}, text = '') {
-    if (String(item.category || '') !== 'visits') return false;
-    if (isVisitDetailSource(item.sourceUrl)) return false;
+    if (MYCHART_SHELL_PATTERN.test(text)) return true;
     if (hasStoredVisitNoteSubstance(text)) return false;
+    if (text.length > 50000 || isStoredVisitNoteShell(item, text)) return true;
 
-    return /\/mychart\/Visits\b/i.test(String(item.sourceUrl || ''))
+    if (isVisitDetailSource(item.sourceUrl)) {
+        return /\b(?:mychart - past visit details|mychart - note from care team|notes from care team|after visit summary|please enable javascript|interoperability guide|terms and conditions|licensed from epic systems|there are no upcoming visits to display|there are no past visits to display|this was a hospital visit)\b/i
+            .test(text);
+    }
+    return item.category === 'visits'
+        && /\/mychart\/Visits\b/i.test(String(item.sourceUrl || ''))
         && /\b(?:load more past visits|oldest record loaded|visit is from another organization|there are no upcoming visits to display|there are no past visits to display|this was a hospital visit)\b/i
             .test(text || '');
-}
-
-function isStoredVisitDetailShell(item = {}, text = '') {
-    if (!isVisitDetailSource(item.sourceUrl)) return false;
-    if (hasStoredVisitNoteSubstance(text)) return false;
-
-    return /\b(?:mychart - past visit details|mychart - note from care team|notes from care team|after visit summary|please enable javascript|interoperability guide|terms and conditions|licensed from epic systems|there are no upcoming visits to display|there are no past visits to display|this was a hospital visit)\b/i
-        .test(text || '');
 }
 
 function isStoredVisitNoteShell(item = {}, text = '') {
@@ -189,16 +178,10 @@ function isStoredVisitNoteShell(item = {}, text = '') {
     if (recordType !== 'visit-note' && !isCareTeamNote) return false;
     if (isConciseStoredVisitNoteHeader(title)) return false;
 
-    return (recordType === 'visit-note' || isCareTeamNote)
-        && /\bnotes from care team\b/i.test(text || '')
-        && !hasStoredVisitNoteSubstance(text);
+    return /\bnotes from care team\b/i.test(text);
 }
 
 function isConciseStoredVisitNoteHeader(title = '') {
     return /^(?:anesthesia\s+)?(?:procedure|progress|ed provider)\s+notes?$/i
         .test(String(title || '').trim());
-}
-
-function isOversizedVisitShell(text = '') {
-    return String(text || '').length > 50000 && !hasStoredVisitNoteSubstance(text);
 }

@@ -46,23 +46,28 @@
             .sort((a, b) => b.length - a.length)[0] || '';
     }
 
-    function findCompactRecordContainer(element) {
+    function findCompactRecordContainer(element, compact) {
         let current = element;
         let best = element;
         for (let depth = 0; current && depth < 6; depth += 1) {
-            const text = getElementText(current);
-            if (extractDate(text) && text.length < 1200) best = current;
+            if (!compact.has(current)) {
+                const text = getElementText(current);
+                compact.set(current, text.length < 1200 && Boolean(extractDate(text)));
+            }
+            if (compact.get(current)) best = current;
             current = current.parentElement;
         }
         return best;
     }
 
     function extractLinkedTestResultBlocks(scope) {
+        // Sibling links share list ancestors. Recheck them on the next DOM snapshot.
+        const compact = new Map();
         const links = [...(scope.querySelectorAll?.('a[href*="test-results/details"], a[href*="TestResults"], a[href*="testresults"]') || [])];
         return links
             .map((link) => {
                 const linkText = getBestElementLabel(link);
-                const container = findCompactRecordContainer(link);
+                const container = findCompactRecordContainer(link, compact);
                 const containerText = normalizeText(container.innerText || getElementText(container));
                 const containerLines = containerText.split('\n').filter(Boolean);
                 const dateIndex = containerLines.findIndex((line) => extractDate(line));
@@ -168,7 +173,7 @@
                 if (tagName === 'iframe') {
                     try {
                         visit(node.contentDocument?.body || node.contentDocument);
-                    } catch (error) {
+                    } catch {
                         // Cross-origin frames are expected on MyChart; keep extracting the parent page.
                     }
                 }
@@ -399,7 +404,7 @@
         try {
             const parsed = new URL(sourceUrl || '');
             return /\/mychart\/home\/?$/i.test(parsed.pathname);
-        } catch (error) {
+        } catch {
             return false;
         }
     }

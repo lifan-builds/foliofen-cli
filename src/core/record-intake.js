@@ -86,36 +86,59 @@ export function getIdsToReplaceForSource(existingItems = [], incomingItems = [],
 }
 
 export function summarizeSavedRecordQuality(records = []) {
-    const visitRecords = records.filter((record) => record.category === 'visits');
-    const visitNotes = visitRecords.filter((record) => (
-        record.recordType === 'visit-note'
-        || /\/app\/visits\/note\b/i.test(String(record.sourceUrl || ''))
-    ));
-    const substantiveVisitNotes = visitNotes.filter((record) => (
-        hasStoredVisitNoteSubstance(`${record.title || ''}\n${record.summary || ''}\n${record.rawText || ''}`)
-    ));
-    const recordTypes = records.reduce((counts, record) => {
+    let visitRecords = 0;
+    let visitNotes = 0;
+    let substantiveVisitNotes = 0;
+    const recordTypes = {};
+    for (const record of records) {
         const key = record.recordType || 'unknown';
-        counts[key] = (counts[key] || 0) + 1;
-        return counts;
-    }, {});
-
+        recordTypes[key] = (recordTypes[key] || 0) + 1;
+        if (record.category !== 'visits') continue;
+        visitRecords += 1;
+        if (record.recordType !== 'visit-note' && !/\/app\/visits\/note\b/i.test(String(record.sourceUrl || ''))) continue;
+        visitNotes += 1;
+        if (hasStoredVisitNoteSubstance(`${record.title || ''}\n${record.summary || ''}\n${record.rawText || ''}`)) {
+            substantiveVisitNotes += 1;
+        }
+    }
     return {
-        visitRecords: visitRecords.length,
-        visitNotes: visitNotes.length,
-        substantiveVisitNotes: substantiveVisitNotes.length,
-        shellLikeVisitNotes: visitNotes.length - substantiveVisitNotes.length,
+        visitRecords,
+        visitNotes,
+        substantiveVisitNotes,
+        shellLikeVisitNotes: visitNotes - substantiveVisitNotes,
         recordTypes,
     };
 }
 
 export function augmentRecordsWithDerivedTestResults(records = []) {
-    const normalizedRecords = [...records];
-    const existingTestResults = normalizedRecords.filter((record) => record.category === 'test-results');
-    const derivedRecords = normalizedRecords
-        .flatMap((record) => deriveEmbeddedTestResultRecords(record))
-        .filter((record) => !hasMatchingStoredTestResult(existingTestResults, record));
-    return [...normalizedRecords, ...derivedRecords];
+    const result = [...records];
+    const derived = result.filter((record) => record.category === 'visits').flatMap(deriveEmbeddedTestResultRecords);
+    if (!derived.length) return result;
+
+    // Compare only against stored labs. Two notes can independently report the same test.
+    const byPatient = new Map();
+    for (const record of result) {
+        if (record.category !== 'test-results') continue;
+        const patient = record.patient?.key || record.patient?.label;
+        if (!patient) continue;
+        const day = parseGroupDate(record.date).dayKey;
+        if (!day) continue;
+        const title = normalizeDuplicateKey(record.title);
+        if (!title) continue;
+        if (!byPatient.has(patient)) byPatient.set(patient, new Map());
+        const days = byPatient.get(patient);
+        if (!days.has(day)) days.set(day, []);
+        days.get(day).push(title);
+    }
+    for (const candidate of derived) {
+        const patient = candidate.patient?.key || candidate.patient?.label;
+        const titles = byPatient.get(patient)?.get(parseGroupDate(candidate.date).dayKey);
+        const title = normalizeDuplicateKey(candidate.derivedFrom.groupTitle);
+        if (!title || !titles?.some((stored) => stored.includes(title) || title.includes(stored))) {
+            result.push(candidate);
+        }
+    }
+    return result;
 }
 
 export function deriveEmbeddedTestResultRecords(record = {}) {
@@ -199,9 +222,8 @@ function collectEmbeddedTestResultGroups(text = '', record = {}) {
             .filter(Boolean);
         const candidateText = groupLines.join('\n');
 
-        if (!isUsefulEmbeddedTestResultGroup(candidateText, record.date)) continue;
-
         const dateInfo = parseGroupDate(candidateText, record.date);
+        if (!dateInfo.dayKey || !isUsefulEmbeddedTestResultGroup(candidateText)) continue;
         const title = inferEmbeddedTestResultGroupTitle(groupLines, collectionTime);
         groups.push({
             title,
@@ -269,9 +291,7 @@ function isInlineLabResultLine(line = '') {
         || /\b(?:positive|negative|detected|not detected|none seen|high|low|abnormal)\b/i.test(line);
 }
 
-function isUsefulEmbeddedTestResultGroup(text = '', fallbackDate = '') {
-    const value = String(text || '');
-    if (!parseGroupDate(value, fallbackDate).dayKey) return false;
+function isUsefulEmbeddedTestResultGroup(value) {
     return /\bResult\s+Value\s+Ref Range\b/i.test(value)
         || /\b(?:Normal range|Normal value|Your value is|Value\s+[<>]?\d|High|Low)\b/i.test(value)
         || /\b\d+(?:\.\d+)?\s*(?:mg\/dL|g\/dL|K\/uL|M\/uL|mmol\/L|mEq\/L|IU\/L|U\/L|ng\/mL|pg\/mL|%)\b/i.test(value)
@@ -359,22 +379,6 @@ function dedupeDerivedTestResultGroups(groups = []) {
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
-    });
-}
-
-function hasMatchingStoredTestResult(existingTestResults = [], candidate = {}) {
-    const patientKey = candidate.patient?.key || candidate.patient?.label || '';
-    const candidateDay = parseGroupDate(candidate.date).dayKey;
-    const candidateTitle = normalizeDuplicateKey(candidate.derivedFrom?.groupTitle || candidate.title || '');
-    if (!patientKey || !candidateDay || !candidateTitle) return false;
-    return existingTestResults.some((record) => {
-        if ((record.patient?.key || record.patient?.label || '') !== patientKey) return false;
-        if (parseGroupDate(record.date).dayKey !== candidateDay) return false;
-        const recordTitle = normalizeDuplicateKey(record.title || '');
-        if (!recordTitle) return false;
-        return recordTitle === candidateTitle
-            || recordTitle.includes(candidateTitle)
-            || candidateTitle.includes(recordTitle);
     });
 }
 

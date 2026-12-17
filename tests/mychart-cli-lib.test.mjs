@@ -341,7 +341,6 @@ test('openMyChartAccessLoginIfNeeded follows the Access MyChart link', async () 
       };
       try {
         globalThis.location = {
-          href: 'https://mychart.example.test/Login',
           set href(value) {
             navigatedTo = value;
           },
@@ -398,7 +397,6 @@ test('switchMyChartProxyContext follows a matching proxy switch link', async () 
       };
       try {
         globalThis.location = {
-          href: 'https://example.test/mychart/Home',
           set href(value) {
             navigatedTo = value;
           },

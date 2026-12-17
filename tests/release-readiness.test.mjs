@@ -271,9 +271,9 @@ test('CLA workflow avoids pull_request_target and untrusted checkouts and has va
   const invocations = [...content.matchAll(/^\s*run:\s*node -e "\$CLA_SCRIPT"\s*$/gm)];
   assert.equal(invocations.length, 2);
 
-  const scriptMatch = content.match(/^  CLA_SCRIPT: \|\n((?:(?:    .*|)\n)+)/m);
+  const scriptMatch = content.match(/^ {2}CLA_SCRIPT: \|\n((?:(?: {4}.*|)\n)+)/m);
   assert.ok(scriptMatch, 'expected embedded CLA_SCRIPT block');
-  const scriptSource = scriptMatch[1].replace(/^    /gm, '');
+  const scriptSource = scriptMatch[1].replace(/^ {4}/gm, '');
 
   const tempDir = await mkdtemp(path.join(tmpdir(), 'foliofen-cla-syntax-'));
   const scriptFile = path.join(tempDir, 'cla-script.cjs');
