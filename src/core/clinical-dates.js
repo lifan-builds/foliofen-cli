@@ -41,12 +41,12 @@ export function getLatestClinicalDateFromCards(cards = [], {
   now = new Date(),
 } = {}) {
   const today = toDateOnly(now);
-  const dates = cards
-    .map((card) => normalizeClinicalDateForRange(card.date || card.recordDate || card.clinicalDate || ''))
-    .filter(Boolean)
-    .filter((date) => includeFuture || date <= today)
-    .sort();
-  return dates.at(-1) || '';
+  let latest = '';
+  for (const card of cards) {
+    const date = normalizeClinicalDateForRange(card.date || card.recordDate || card.clinicalDate || '');
+    if (date > latest && (includeFuture || date <= today)) latest = date;
+  }
+  return latest;
 }
 
 export function normalizeClinicalDateForRange(value = '') {

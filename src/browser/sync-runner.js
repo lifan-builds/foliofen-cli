@@ -4,8 +4,6 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import puppeteer from 'puppeteer-core';
-
 import { collectPriorityDetailLinks } from '../core/deep-sync-links.js';
 import { createSourceUrlKey } from '../core/identity.js';
 import {
@@ -39,13 +37,13 @@ export function buildExtractorInjectionSource() {
     .join('\n');
 }
 
-function loadExtractorApi() {
+function loadExtractorApi(source) {
   const moduleRef = { exports: {} };
   const previous = globalThis.MyChartExtractorCore;
   const runner = new Function(
     'module',
     'exports',
-    `${buildExtractorInjectionSource()}\nreturn module.exports || globalThis.MyChartExtractorCore;`,
+    `${source}\nreturn module.exports || globalThis.MyChartExtractorCore;`,
   );
   const api = runner(moduleRef, moduleRef.exports);
   if (previous) globalThis.MyChartExtractorCore = previous;
@@ -53,7 +51,7 @@ function loadExtractorApi() {
   return api;
 }
 
-const extractorApi = loadExtractorApi();
+const EXTRACTOR_SOURCE = buildExtractorInjectionSource();
 
 export const {
   collectMeaningfulLinks,
@@ -66,9 +64,7 @@ export const {
   inferRecordTypeFromText,
   normalizePatient,
   normalizeText,
-} = extractorApi;
-
-const EXTRACTOR_SOURCE = buildExtractorInjectionSource();
+} = loadExtractorApi(EXTRACTOR_SOURCE);
 
 const MAX_VISIT_NOTE_FRAMES = 8;
 const VISIT_FRAME_SIGNAL = /(?:visit|note|clinical|report|result|document)/i;
@@ -92,6 +88,7 @@ export async function openBrowserSession({
   timeoutSeconds = DEFAULT_TIMEOUT_SECONDS,
 } = {}) {
   const session = await readLiveHarnessSession({ profileDir });
+  const { default: puppeteer } = await import('puppeteer-core');
   const browser = await puppeteer.connect({ browserURL: session.endpoint });
   const page = await findMyChartPage(browser, session);
   page.setDefaultTimeout(timeoutSeconds * 1000);
@@ -496,11 +493,21 @@ export async function collectVisitCardLinks(page, { beforeNavigation = () => {} 
   const links = [];
   const seen = new Set();
   for (let batch = 0; batch < 50; batch += 1) {
-    const cards = await page.$$eval('[role="link"][data-id]', (elements) => elements
-      .filter((e) => /view (?:clinical notes|visit details|after visit summary)/i.test(e.innerText || ''))
-      .map((e) => ({ id: e.getAttribute('data-id'), index: e.getAttribute('data-index'), text: e.innerText, className: e.className }))
-      .sort((a, b) => Number(/clinical notes/i.test(b.text)) - Number(/clinical notes/i.test(a.text)))
-      .filter((card, index, all) => index === all.findIndex((other) => other.index === card.index)));
+    const cards = await page.$$eval('[role="link"][data-id]', (elements) => {
+      const notes = new Map();
+      const others = new Map();
+      for (const element of elements) {
+        const text = element.innerText || '';
+        if (!/view (?:clinical notes|visit details|after visit summary)/i.test(text)) continue;
+        const index = element.getAttribute('data-index');
+        const group = /clinical notes/i.test(text) ? notes : others;
+        if (!group.has(index)) {
+          group.set(index, { id: element.getAttribute('data-id'), index, text, className: element.className });
+        }
+      }
+      for (const index of notes.keys()) others.delete(index);
+      return [...notes.values(), ...others.values()];
+    });
     const restoreTargetIndex = cards.reduce((latest, card) => (
       Number(card.index) > Number(latest) ? card.index : latest
     ), cards.at(-1)?.index ?? '');

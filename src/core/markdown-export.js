@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import { parseLabComponentsFromLines } from './lab-trends.js';
+import { normalizeClinicalDateForRange } from './clinical-dates.js';
 import {
     createRecordBrowserState,
     getRecordDisplayText,
@@ -348,45 +349,6 @@ function parseDateBoundary(value = '', side = 'start') {
 }
 
 function parseRecordDateForRange(value = '') {
-    const raw = String(value || '').trim();
-    const iso = raw.match(/\d{4}-\d{2}-\d{2}/)?.[0] || '';
-    if (iso) return Date.parse(`${iso}T12:00:00.000`);
-
-    const numeric = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(?:\b|[^\d])/.exec(raw);
-    if (numeric) {
-        return parseDateParts({
-            year: normalizeClinicalYear(Number(numeric[3])),
-            month: Number(numeric[1]),
-            day: Number(numeric[2]),
-        });
-    }
-
-    const long = /^(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),\s*(\d{4})\b/i.exec(raw);
-    if (long) {
-        return parseDateParts({
-            year: Number(long[3]),
-            month: monthNameToNumber(long[1]),
-            day: Number(long[2]),
-        });
-    }
-
-    return null;
-}
-
-function normalizeClinicalYear(year) {
-    if (year >= 100) return year;
-    return year >= 70 ? 1900 + year : 2000 + year;
-}
-
-function monthNameToNumber(monthName) {
-    const normalized = monthName.slice(0, 3).toLowerCase();
-    return ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(normalized) + 1;
-}
-
-function parseDateParts({ year, month, day }) {
-    if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
-    if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-    const date = new Date(year, month - 1, day, 12, 0, 0, 0);
-    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
-    return date.getTime();
+    const date = normalizeClinicalDateForRange(value);
+    return date ? Date.parse(`${date}T12:00:00.000`) : null;
 }

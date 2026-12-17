@@ -58,7 +58,6 @@ export function extractLabTrends({
   const series = [];
   for (const entry of byPatientAndAnalyte.values()) {
     const sorted = entry.observations
-      .slice()
       .sort((a, b) => (a.dateIso || '').localeCompare(b.dateIso || '') || String(a.recordId).localeCompare(String(b.recordId)));
     const deduped = [];
     const seenDayVal = new Set();
@@ -162,9 +161,10 @@ function extractRecordLabObservations(card = {}, record = {}, { rawDate = '', da
   const components = parseLabComponentsFromLines(lines, fallbackName);
 
   if (!components.length && record.metadata?.labValues && typeof record.metadata.labValues === 'object') {
-    for (const [key, num] of Object.entries(record.metadata.labValues)) {
+    const values = Object.entries(record.metadata.labValues);
+    for (const [key, num] of values) {
       if (!Number.isFinite(num)) continue;
-      const name = Object.keys(record.metadata.labValues).length === 1 && fallbackName ? fallbackName : key;
+      const name = values.length === 1 && fallbackName ? fallbackName : key;
       components.push({
         name,
         value: String(num),

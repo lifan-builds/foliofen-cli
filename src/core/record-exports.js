@@ -3,8 +3,9 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { parseAgentJsonlLines } from './agent-jsonl-export.js';
 import { getRecentClinicalDateRange } from './clinical-dates.js';
-import { buildSyntheticClinicalDemoStore } from './demo.js';
+import { buildSyntheticClinicalDemoStore, DEMO_GENERATED_AT } from './demo.js';
 import { hashText, normalizePatient } from './identity.js';
 import {
   buildDateRangeMarkdownExportDownload,
@@ -53,15 +54,7 @@ export async function readStoredRecords({
   readOnly = false,
 } = {}) {
   const store = new JsonMedicalStore({ storePath });
-  if (readOnly) {
-    return store.readRecordsReadOnly();
-  }
-  const [cards, records, syncMetadata] = await Promise.all([
-    store.getIndexCards(),
-    store.getAllRecords(),
-    store.getSyncMetadata(),
-  ]);
-  return { cards, records, syncMetadata };
+  return readOnly ? store.readRecordsReadOnly() : store.readRecords();
 }
 
 export async function readLocalClinicalRecords({
@@ -90,68 +83,41 @@ export async function readLocalClinicalRecords({
   const trimmed = raw.trim();
   const storeNormalizer = new JsonMedicalStore({ storePath });
 
-  if (ext === '.jsonl' || looksLikeJsonlContent(trimmed)) {
-    const parsed = parseAgentJsonlRecords(raw);
+  const first = ext === '.jsonl' ? null : firstJsonObject(trimmed);
+  const jsonl = ext === '.jsonl' || (first && (trimmed.includes('\n') || ['manifest', 'record', 'chunk'].includes(first.type)));
+  if (jsonl || ext === '.md' || ext === '.markdown' || trimmed.startsWith('# ')) {
+    const parsed = jsonl ? parseAgentJsonlRecords(raw) : parseMarkdownExportRecords(raw);
     const normalized = storeNormalizer.extractNormalizedRecordsReadOnly({
       records: parsed.records,
       indexCards: parsed.cards,
       syncMetadata: parsed.syncMetadata,
     });
-    return { ...normalized, sourceFormat: 'jsonl-export' };
+    return { ...normalized, sourceFormat: jsonl ? 'jsonl-export' : 'markdown-export' };
   }
 
-  if (ext === '.md' || ext === '.markdown' || trimmed.startsWith('# ')) {
-    const parsed = parseMarkdownExportRecords(raw);
-    const normalized = storeNormalizer.extractNormalizedRecordsReadOnly({
-      records: parsed.records,
-      indexCards: parsed.cards,
-      syncMetadata: parsed.syncMetadata,
-    });
-    return { ...normalized, sourceFormat: 'markdown-export' };
-  }
-
-  const parsedStore = trimmed ? JSON.parse(raw) : {};
+  // Reuse a compact store parsed during detection. Preserve JSON.parse's whitespace rules.
+  const parsedStore = first && raw === trimmed ? first : (trimmed ? JSON.parse(raw) : {});
   const normalized = storeNormalizer.extractNormalizedRecordsReadOnly(parsedStore);
   return { ...normalized, sourceFormat: 'json-store' };
 }
 
-function looksLikeJsonlContent(trimmed = '') {
-  if (!trimmed.startsWith('{')) return false;
-  const firstNewline = trimmed.indexOf('\n');
-  if (firstNewline < 0) {
-    try {
-      const single = JSON.parse(trimmed);
-      return ['manifest', 'record', 'chunk'].includes(single?.type);
-    } catch {
-      return false;
-    }
-  }
-  const firstLine = trimmed.slice(0, firstNewline).trim();
+function firstJsonObject(trimmed) {
+  if (!trimmed.startsWith('{')) return null;
+  const newline = trimmed.indexOf('\n');
+  const firstLine = newline < 0 ? trimmed : trimmed.slice(0, newline).trim();
+  if (!firstLine.endsWith('}')) return null;
   try {
-    const parsedFirst = JSON.parse(firstLine);
-    return Boolean(parsedFirst && typeof parsedFirst === 'object');
+    return JSON.parse(firstLine);
   } catch {
-    return false;
+    return null;
   }
 }
 
 export function parseAgentJsonlRecords(content = '') {
-  const lines = String(content || '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line, index) => {
-      try {
-        return JSON.parse(line);
-      } catch (error) {
-        throw new Error(`Invalid JSONL at line ${index + 1}: ${error.message}`);
-      }
-    });
-
-  const manifest = lines.find((line) => line.type === 'manifest') || {};
-  const recordLines = lines.filter((line) => line.type === 'record');
+  const { manifests, records: recordLines, chunks } = parseAgentJsonlLines(content);
+  const manifest = manifests[0] || {};
   const chunksByRecordId = new Map();
-  for (const chunk of lines.filter((line) => line.type === 'chunk')) {
+  for (const chunk of chunks) {
     const id = chunk.recordId || '';
     if (!id) continue;
     if (!chunksByRecordId.has(id)) chunksByRecordId.set(id, []);
@@ -167,7 +133,6 @@ export function parseAgentJsonlRecords(content = '') {
     if (!id || seenIds.has(id)) continue;
     seenIds.add(id);
     const orderedChunks = (chunksByRecordId.get(id) || [])
-      .slice()
       .sort((a, b) => (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0) || (a.charStart ?? 0) - (b.charStart ?? 0));
     const text = stitchChunks(orderedChunks);
     const category = entry.category || 'record';
@@ -255,30 +220,15 @@ export function parseMarkdownExportRecords(content = '') {
       }
     }
     const topMatch = line.match(/^##\s+\d+\.\s+(.+)$/);
-    if (topMatch) {
-      commit();
-      current = {
-        title: topMatch[1].trim(),
-        patientLabel: '',
-        date: '',
-        category: '',
-        recordType: '',
-        sourceUrl: '',
-        isGroupHeader: false,
-        summaryLines: [],
-        detailLines: [],
-      };
-      continue;
-    }
     const groupedResultMatch = line.match(/^###\s+Result\s+\d+:\s+(.+)$/);
-    if (groupedResultMatch) {
+    if (topMatch || groupedResultMatch) {
       commit();
       current = {
-        title: groupedResultMatch[1].trim(),
+        title: (topMatch || groupedResultMatch)[1].trim(),
         patientLabel: '',
         date: '',
-        category: 'test-results',
-        recordType: 'test-result',
+        category: groupedResultMatch ? 'test-results' : '',
+        recordType: groupedResultMatch ? 'test-result' : '',
         sourceUrl: '',
         isGroupHeader: false,
         summaryLines: [],
@@ -480,9 +430,7 @@ export async function loadScopedClinicalRecords(options = {}) {
       }
     : await readLocalClinicalRecords({ storePath, demo });
 
-  const effectiveGeneratedAt = generatedAt
-    || loaded.generatedAt
-    || (demo ? '2026-01-15T12:00:00.000Z' : new Date().toISOString());
+  const effectiveGeneratedAt = generatedAt || (demo ? DEMO_GENERATED_AT : new Date().toISOString());
   const referenceNow = now || (demo ? new Date(effectiveGeneratedAt) : new Date());
 
   const filtered = filterRecordCards({

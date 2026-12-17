@@ -5,7 +5,7 @@
             const parsed = new URL(sourceUrl || '');
             return /\/app\/visits\/(?:note|past-details)/i.test(parsed.pathname)
                 || /visitdetails/i.test(parsed.pathname);
-        } catch (error) {
+        } catch {
             return false;
         }
     }
@@ -13,7 +13,7 @@
     function isVisitNoteDocumentUrl(sourceUrl) {
         try {
             return /\/app\/visits\/note/i.test(new URL(sourceUrl || '').pathname);
-        } catch (error) {
+        } catch {
             return false;
         }
     }

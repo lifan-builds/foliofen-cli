@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { readStoredRecords } from '../src/core/record-exports.js';
 import { JsonMedicalStore } from '../src/storage/json-store.js';
 
 test('JsonMedicalStore saves extracted pages and persists sync metadata atomically', async () => {
@@ -88,4 +89,55 @@ test('existing result-shaped health-summary records normalize before filtering',
   const store = new JsonMedicalStore({ storePath });
   assert.equal((await store.getAllRecords())[0].category, 'test-results');
   assert.equal((await store.getIndexCards())[0].category, 'test-results');
+});
+
+test('export reads one generation and repairs missing cards only during cleanup', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'foliofen-snapshot-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'store.json');
+  const store = new JsonMedicalStore({ storePath });
+  const records = [
+    { id: 'one', category: 'medications', title: 'Example' },
+    { id: 'two', category: 'test-results', title: 'Panel', rawText: 'Value7' },
+  ];
+  const snapshot = await store.writeStore({ records, syncMetadata: { lastDeepSyncAt: '2026-02-01' } });
+  const read = t.mock.method(JsonMedicalStore.prototype, 'readStore');
+  const write = t.mock.method(JsonMedicalStore.prototype, 'writeStore');
+  const clean = await readStoredRecords({ storePath });
+  assert.deepEqual(clean.cards.map((card) => card.id), ['two']);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(write.mock.callCount(), 0);
+
+  const dirty = JSON.stringify({
+    ...snapshot, records: [...records, { id: 'shell', category: 'visits', title: 'Notes from Care Team' }],
+    indexCards: [{ id: 'orphan' }, { id: 'shell' }],
+  });
+  await writeFile(storePath, dirty);
+  const preview = await readStoredRecords({ storePath, readOnly: true });
+  assert.deepEqual(preview.cards.map((card) => card.id), ['one', 'two']);
+  assert.equal(await readFile(storePath, 'utf8'), dirty);
+  const repaired = await readStoredRecords({ storePath });
+  assert.equal(read.mock.callCount(), 3);
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(repaired.syncMetadata.lastDeepSyncAt, '2026-02-01');
+  assert.deepEqual(repaired.records.map((record) => record.id), ['one', 'two']);
+  assert.deepEqual(repaired.cards.map((card) => card.id), ['one', 'two']);
+  assert.deepEqual(JSON.parse(await readFile(storePath, 'utf8')).indexCards.map((card) => card.id), ['one', 'two']);
+});
+
+test('merge counts repeated IDs against the old store and keeps card order across replacements', () => {
+  const store = new JsonMedicalStore({ storePath: 'unused' });
+  const sourceUrl = 'https://example.test/app/test-results/details?id=a';
+  const original = store.normalizeRecord({ id: 'same', category: 'test-results', rawText: 'Value 1', sourceUrl });
+  const state = {
+    records: [original, { id: 'stale', sourceUrl }, { id: 'missing', category: 'medications' }],
+    indexCards: [{ id: 'orphan' }, store.createIndexCard(original), { id: 'stale' }],
+  };
+  const result = store.mergeExtractedPage(state, {
+    records: [{ ...original, rawText: 'Value 2' }, original, { ...original, id: 'added' }],
+  });
+  assert.deepEqual(result.deltas, { inserted: 1, updated: 1, unchanged: 1, deleted: 1 });
+  assert.deepEqual(state.records.map((record) => record.id), ['same', 'missing', 'added']);
+  assert.deepEqual(state.indexCards.map((card) => card.id), ['same', 'missing', 'added']);
+  assert.equal(state.records[0].rawText, 'Value 1');
 });

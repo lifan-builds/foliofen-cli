@@ -12,15 +12,20 @@ export function createRecordBrowserState({
     selectedRecordId = '',
     limit = 80,
 } = {}) {
-    const sortedCards = [...cards].sort(compareRecords);
+    const sortedCards = [...cards]
+        .map((card) => ({ card, time: parseRecordDate(card) }))
+        .sort((a, b) => b.time - a.time
+            || String(b.card.extractedAt || '').localeCompare(String(a.card.extractedAt || '')))
+        .map(({ card }) => card);
     const recordsById = records instanceof Map
         ? records
         : new Map(records.map((record) => [record.id, record]));
     const normalizedQuery = String(query || '').trim().toLowerCase();
-    const matchingCards = sortedCards
-        .filter((card) => !patientKey || card.patient?.key === patientKey)
-        .filter((card) => !category || card.category === category)
-        .filter((card) => matchesRecordQuery(card, recordsById.get(card.id), normalizedQuery));
+    const matchingCards = sortedCards.filter((card) => (
+        (!patientKey || card.patient?.key === patientKey)
+        && (!category || card.category === category)
+        && matchesRecordQuery(card, recordsById.get(card.id), normalizedQuery)
+    ));
     const filteredCards = matchingCards.slice(0, limit);
     const nextSelectedRecordId = filteredCards.some((card) => card.id === selectedRecordId)
         ? selectedRecordId
@@ -51,7 +56,6 @@ export function summarizeRecordDisplayQuality(card = {}, record = {}) {
     const flags = [];
     const displayText = getRecordDisplayText(record || item, card);
     const rawText = String(item.rawText || item.clinicalText || '');
-    const searchableText = [item.title, item.summary, item.snippet, displayText, item.sourceText].filter(Boolean).join('\n');
 
     if (!item.date) flags.push('missing date');
     if (!item.patient?.key && !item.patient?.label) flags.push('missing patient');
@@ -59,8 +63,9 @@ export function summarizeRecordDisplayQuality(card = {}, record = {}) {
     if (!displayText && !item.snippet) flags.push('empty preview');
     if (item.category === 'visits'
         && (item.recordType === 'visit-note' || /\/app\/visits\/note\b/i.test(String(item.sourceUrl || '')))
-        && !hasStoredVisitNoteSubstance(searchableText)) {
-        flags.push('note substance unclear');
+    ) {
+        const text = [item.title, item.summary, item.snippet, displayText, item.sourceText].filter(Boolean).join('\n');
+        if (!hasStoredVisitNoteSubstance(text)) flags.push('note substance unclear');
     }
     if (item.category === 'test-results'
         && rawText
@@ -85,11 +90,6 @@ export function getRecordDisplayText(record = {}, card = {}) {
         return String(record?.clinicalText || record?.summary || record?.rawText || card?.snippet || '');
     }
     return String(record?.rawText || record?.summary || card?.snippet || '');
-}
-
-function compareRecords(a, b) {
-    return parseRecordDate(b) - parseRecordDate(a)
-        || String(b.extractedAt || '').localeCompare(String(a.extractedAt || ''));
 }
 
 function parseRecordDate(card) {

@@ -363,6 +363,9 @@ export async function runAgentExportWorkflow(options = {}) {
     freshnessSafe: freshness.safe,
   });
   const { duplicateCounts } = exportDownload;
+  const { categoryCounts, sourceHostCounts, safeSummary } = summarizeExportedCards(
+    exportDownload.exportedCards, filtered.recordsById,
+  );
 
   return {
     outputPath,
@@ -391,14 +394,14 @@ export async function runAgentExportWorkflow(options = {}) {
     login: loginStatus ? { status: loginStatus.status || '' } : null,
     proxy: proxyStatus ? { status: proxyStatus.status || '' } : null,
     pullState,
-    categoryCounts: countBy(exportDownload.exportedCards, (card) => card.category || 'record'),
-    sourceHostCounts: redactSourceHostCounts(exportDownload.exportedCards, filtered.recordsById),
+    categoryCounts,
+    sourceHostCounts,
     clinicalDelta: exportDownload.manifest?.clinicalDelta || null,
     duplicateCounts: duplicateCounts ? {
       duplicateKeyCount: duplicateCounts.duplicateKeyCount,
       totalDuplicateRecords: duplicateCounts.totalDuplicateRecords,
     } : null,
-    safeSummary: createSafeSummary(exportDownload.exportedCards, filtered.recordsById),
+    safeSummary,
     filename: exportDownload.filename,
   };
 }
@@ -586,40 +589,31 @@ function summarizeSyncStatus(syncStatus) {
   };
 }
 
-function countBy(items = [], getKey = () => '') {
-  return items.reduce((counts, item) => {
-    const key = getKey(item);
-    if (!key) return counts;
-    counts[key] = (counts[key] || 0) + 1;
-    return counts;
-  }, {});
-}
-
-function redactSourceHostCounts(cards = [], recordsById = new Map()) {
-  const sourceCount = cards.filter((card) => {
-    const record = recordsById.get(card.id) || {};
-    const sourceUrl = card.sourceUrl || record.sourceUrl || '';
+function summarizeExportedCards(cards, recordsById) {
+  let sourceCount = 0;
+  let latestClinicalDate = '';
+  const categoryCounts = {};
+  for (const card of cards) {
+    const record = recordsById.get(card.id);
+    const category = card.category || 'record';
+    categoryCounts[category] = (categoryCounts[category] || 0) + 1;
+    const date = normalizeClinicalDateForRange(card.date || record?.date);
+    if (date > latestClinicalDate) latestClinicalDate = date;
+    const sourceUrl = card.sourceUrl || record?.sourceUrl;
+    if (!sourceUrl) continue;
     try {
-      return Boolean(new URL(sourceUrl).host);
+      if (new URL(sourceUrl).host) sourceCount += 1;
     } catch {
-      return Boolean(sourceUrl);
+      sourceCount += 1;
     }
-  }).length;
-  return sourceCount ? { redacted: sourceCount } : {};
-}
-
-function createSafeSummary(cards = [], recordsById = new Map()) {
-  const latestClinicalDate = cards
-    .map((card) => normalizeClinicalDateForRange(card.date || recordsById.get(card.id)?.date || ''))
-    .filter(Boolean)
-    .sort()
-    .at(-1) || '';
-  const categories = Object.entries(countBy(cards, (card) => card.category || 'record'))
+  }
+  const categories = Object.entries(categoryCounts)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([category, count]) => ({ category, count }));
   return {
-    latestClinicalDate,
-    categories,
+    categoryCounts,
+    sourceHostCounts: sourceCount ? { redacted: sourceCount } : {},
+    safeSummary: { latestClinicalDate, categories },
   };
 }
 

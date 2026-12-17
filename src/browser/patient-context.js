@@ -34,7 +34,7 @@ export function inspectRequiredActivePatientContext(expectedLabel, root = global
     let value = compact(rawValue);
     if (!value) return '';
     value = value
-      .replace(/^(?:current\s+(?:patient|context|chart)|you(?:'|’)re\s+viewing)\s*[:\-]?\s*/i, '')
+      .replace(/^(?:current\s+(?:patient|context|chart)|you(?:'|’)re\s+viewing)\s*[:-]?\s*/i, '')
       .replace(/\s*\((?:current|selected)\)\s*$/i, '')
       .trim();
     const normalized = canonical(value);

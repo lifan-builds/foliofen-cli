@@ -17,12 +17,10 @@ import {
 import {
   augmentRecordsWithDerivedTestResults,
   getIdsToReplaceForSource,
-  getIndexCardIdsWithoutRecords,
   getInvalidStoredDataCleanupIds,
   getInvalidStoredVisitShellIds,
   getRecordsWithoutIndexCards,
   prepareExtractedPageForStorage,
-  summarizeSavedRecordQuality,
 } from '../core/record-intake.js';
 
 const STORE_VERSION = 1;
@@ -46,16 +44,18 @@ function createEmptyStore(now = new Date().toISOString()) {
   };
 }
 
-function escapeRegExp(value = '') {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function patientSuffix(patient) {
+  const label = patient?.label || patient?.name || '';
+  if (!label) return null;
+  const escaped = String(label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`\\s*\\(${escaped}\\)\\s*$`, 'i');
 }
 
-function sanitizeStoredTestResultText(text = '', patient = null) {
-  const label = patient?.label || patient?.name || '';
+function sanitizeStoredTestResultText(text, suffix) {
   return String(text || '')
     .split('\n')
     .map((line) => {
-      let cleaned = line
+      const cleaned = line
         .replace(/\bWaiting to start\.\.\./gi, ' ')
         .replace(/\bResultsCompare result trends\b/gi, 'Results')
         .replace(/\bCompare result trends\b/gi, ' ')
@@ -64,27 +64,16 @@ function sanitizeStoredTestResultText(text = '', patient = null) {
         .replace(/(\d(?:\.\d+)?)(High|Low)\b/gi, '$1 $2')
         .replace(/\s+/g, ' ')
         .trim();
-      if (label) {
-        cleaned = cleaned
-          .replace(new RegExp(`\\s*\\(${escapeRegExp(label)}\\)\\s*$`, 'i'), '')
-          .trim();
-      }
-      return cleaned;
+      return suffix ? cleaned.replace(suffix, '').trim() : cleaned;
     })
     .filter((line) => line && !/^\)+$/.test(line))
     .join('\n')
     .trim();
 }
 
-function sanitizeStoredTestResultTitle(title = '', patient = null) {
-  let cleaned = String(title || '').trim();
-  const label = patient?.label || patient?.name || '';
-  if (label) {
-    cleaned = cleaned
-      .replace(new RegExp(`\\s*\\(${escapeRegExp(label)}\\)\\s*$`, 'i'), '')
-      .trim();
-  }
-  return cleaned || title;
+function sanitizeStoredTestResultTitle(title = '', suffix) {
+  const cleaned = String(title || '').trim();
+  return (suffix ? cleaned.replace(suffix, '').trim() : cleaned) || title;
 }
 
 function sanitizeStoredMedicationText(text = '') {
@@ -158,15 +147,16 @@ export class JsonMedicalStore {
   }
 
   normalizeStore(store = {}) {
+    const defaults = createEmptyStore(store.updatedAt || new Date().toISOString());
     return {
-      ...createEmptyStore(store.updatedAt || new Date().toISOString()),
+      ...defaults,
       ...store,
       records: Array.isArray(store.records) ? store.records : [],
       indexCards: Array.isArray(store.indexCards) ? store.indexCards : [],
       history: Array.isArray(store.history) ? store.history : [],
       settings: store.settings && typeof store.settings === 'object' ? store.settings : {},
       syncMetadata: {
-        ...createEmptyStore().syncMetadata,
+        ...defaults.syncMetadata,
         ...(store.syncMetadata || store.settings?.deepSyncMetadata || {}),
       },
     };
@@ -207,27 +197,31 @@ export class JsonMedicalStore {
     const indexIdsToDelete = new Set([
       ...getInvalidStoredVisitShellIds(store.indexCards),
       ...(sourceUrl ? getIdsToReplaceForSource(store.indexCards, normalizedIndexCards, sourceUrl) : []),
-      ...getIndexCardIdsWithoutRecords(store.indexCards, store.records, normalizedRecords, recordIdsToDelete),
     ]);
-    const originalRecordsById = new Map(store.records.map((record) => [record.id, record]));
-    const recordsById = new Map(store.records
-      .filter((record) => !recordIdsToDelete.has(record.id)).map((record) => [record.id, record]));
+    const recordsById = new Map();
+    for (const record of store.records) recordsById.set(record.id, record);
+    // Compute every delta against the original store, even for repeated incoming IDs.
     let inserted = 0;
     let updated = 0;
     let unchanged = 0;
     for (const record of normalizedRecords) {
-      const prior = originalRecordsById.get(record.id);
+      const prior = recordsById.get(record.id);
       if (!prior) inserted += 1;
       else if (JSON.stringify(prior) === JSON.stringify(record)) unchanged += 1;
       else updated += 1;
-      recordsById.set(record.id, record);
     }
-    const indexById = new Map(store.indexCards
-      .filter((card) => !indexIdsToDelete.has(card.id)).map((card) => [card.id, card]));
-    getRecordsWithoutIndexCards([...recordsById.values()], [...indexById.values()], [])
-      .map((record) => this.createIndexCard(this.normalizeRecord(record)))
-      .forEach((card) => indexById.set(card.id, card));
-    normalizedIndexCards.forEach((card) => indexById.set(card.id, card));
+    for (const id of recordIdsToDelete) recordsById.delete(id);
+    for (const record of normalizedRecords) recordsById.set(record.id, record);
+
+    const indexById = new Map();
+    for (const card of store.indexCards) {
+      if (card.id && !recordsById.has(card.id)) continue;
+      if (!indexIdsToDelete.has(card.id)) indexById.set(card.id, card);
+    }
+    for (const [id, record] of recordsById) {
+      if (id && !indexById.has(id)) indexById.set(id, this.createIndexCard(this.normalizeRecord(record)));
+    }
+    for (const card of normalizedIndexCards) indexById.set(card.id, card);
     store.records = [...recordsById.values()];
     store.indexCards = [...indexById.values()];
     const normalizedRecordIds = new Set(normalizedRecords.map((record) => record.id));
@@ -263,73 +257,72 @@ export class JsonMedicalStore {
     return new JsonStoreWriteSession(this, await this.readStore(), { checkpointPages, checkpointMs });
   }
 
-  async cleanupInvalidStoredData() {
-    const store = await this.readStore();
+  #withoutInvalidData(store) {
     const { recordIds, indexCardIds } = getInvalidStoredDataCleanupIds(store.records, store.indexCards);
-    if (!recordIds.length && !indexCardIds.length) return;
-    const recordIdSet = new Set(recordIds);
-    const indexCardIdSet = new Set(indexCardIds);
-    const records = store.records.filter((record) => !recordIdSet.has(record.id));
-    const indexCards = store.indexCards.filter((card) => !indexCardIdSet.has(card.id));
-    const missingIndexRecords = getRecordsWithoutIndexCards(records, indexCards, []);
-    await this.writeStore({
-      ...store,
-      records,
-      indexCards: [
-        ...indexCards,
-        ...missingIndexRecords.map((record) => this.createIndexCard(this.normalizeRecord(record))),
-      ],
-    });
-  }
-
-  extractNormalizedRecordsReadOnly(rawStore = {}) {
-    const store = this.normalizeStore(rawStore);
-    const { recordIds, indexCardIds } = getInvalidStoredDataCleanupIds(store.records, store.indexCards);
-    const recordIdSet = new Set(recordIds);
-    const indexCardIdSet = new Set(indexCardIds);
-    const validRecords = store.records.filter((record) => !recordIdSet.has(record.id));
-    const validCards = store.indexCards.filter((card) => !indexCardIdSet.has(card.id));
-    const missingIndexRecords = getRecordsWithoutIndexCards(validRecords, validCards, []);
-    const normalizedRecords = validRecords.map((record) => this.normalizeRecord(record));
-    const augmentedRecords = augmentRecordsWithDerivedTestResults(normalizedRecords);
-    const normalizedCards = [
-      ...validCards.map((card) => this.normalizeIndexCard(card)),
-      ...missingIndexRecords.map((record) => this.createIndexCard(this.normalizeRecord(record))),
-    ];
-    const existingCardIds = new Set(normalizedCards.map((card) => card.id).filter(Boolean));
-    const derivedCards = augmentedRecords
-      .filter((record) => record.category === 'test-results' && !existingCardIds.has(record.id))
-      .map((record) => this.createIndexCard(record));
+    if (!recordIds.length && !indexCardIds.length) return store;
+    const removedRecords = new Set(recordIds);
+    const removedCards = new Set(indexCardIds);
     return {
-      cards: [...normalizedCards, ...derivedCards],
-      records: augmentedRecords,
-      syncMetadata: store.syncMetadata,
+      ...store,
+      records: store.records.filter((record) => !removedRecords.has(record.id)),
+      indexCards: store.indexCards.filter((card) => !removedCards.has(card.id)),
     };
   }
 
-  async readRecordsReadOnly() {
+  async #readCleanStore() {
     const store = await this.readStore();
-    return this.extractNormalizedRecordsReadOnly(store);
+    const clean = this.#withoutInvalidData(store);
+    if (clean === store) return store;
+    for (const record of getRecordsWithoutIndexCards(clean.records, clean.indexCards)) {
+      clean.indexCards.push(this.createIndexCard(this.normalizeRecord(record)));
+    }
+    return this.writeStore(clean);
+  }
+
+  async cleanupInvalidStoredData() {
+    await this.#readCleanStore();
+  }
+
+  #normalizedRecords(store) {
+    return augmentRecordsWithDerivedTestResults(store.records.map((record) => this.normalizeRecord(record)));
+  }
+
+  #snapshot(store, { fillMissing = false } = {}) {
+    const records = this.#normalizedRecords(store);
+    const cards = Array.from(store.indexCards, (card) => this.normalizeIndexCard(card));
+    const cardIds = new Set(cards.map((card) => card.id).filter(Boolean));
+    // Read-only views also reconstruct missing non-lab cards without persisting them.
+    if (fillMissing) {
+      store.records.forEach(({ id }, index) => {
+        if (id && !cardIds.has(id)) cards.push(this.createIndexCard(records[index]));
+      });
+      for (let i = store.indexCards.length; i < cards.length; i += 1) cardIds.add(cards[i].id);
+    }
+    for (const record of records) {
+      if (record.category === 'test-results' && !cardIds.has(record.id)) cards.push(this.createIndexCard(record));
+    }
+    return { cards, records, syncMetadata: store.syncMetadata };
+  }
+
+  extractNormalizedRecordsReadOnly(rawStore = {}) {
+    const store = this.#withoutInvalidData(this.normalizeStore(rawStore));
+    return this.#snapshot(store, { fillMissing: true });
+  }
+
+  async readRecordsReadOnly() {
+    return this.extractNormalizedRecordsReadOnly(await this.readStore());
+  }
+
+  async readRecords() {
+    return this.#snapshot(await this.#readCleanStore());
   }
 
   async getAllRecords() {
-    await this.cleanupInvalidStoredData();
-    const store = await this.readStore();
-    return augmentRecordsWithDerivedTestResults(
-      store.records.map((record) => this.normalizeRecord(record)),
-    );
+    return this.#normalizedRecords(await this.#readCleanStore());
   }
 
   async getIndexCards() {
-    await this.cleanupInvalidStoredData();
-    const store = await this.readStore();
-    const normalizedCards = store.indexCards.map((card) => this.normalizeIndexCard(card));
-    const existingCardIds = new Set(normalizedCards.map((card) => card.id).filter(Boolean));
-    const normalizedRecords = store.records.map((record) => this.normalizeRecord(record));
-    const derivedCards = augmentRecordsWithDerivedTestResults(normalizedRecords)
-      .filter((record) => record.category === 'test-results' && !existingCardIds.has(record.id))
-      .map((record) => this.createIndexCard(record));
-    return [...normalizedCards, ...derivedCards];
+    return (await this.readRecords()).cards;
   }
 
   async getSyncMetadata() {
@@ -405,9 +398,10 @@ export class JsonMedicalStore {
       }
     }
     if (normalized.category === 'test-results') {
-      normalized.rawText = sanitizeStoredTestResultText(normalized.rawText, normalized.patient);
-      normalized.summary = sanitizeStoredTestResultText(normalized.summary || normalized.rawText, normalized.patient);
-      normalized.title = sanitizeStoredTestResultTitle(normalized.title, normalized.patient);
+      const suffix = patientSuffix(normalized.patient);
+      normalized.rawText = sanitizeStoredTestResultText(normalized.rawText, suffix);
+      normalized.summary = sanitizeStoredTestResultText(normalized.summary || normalized.rawText, suffix);
+      normalized.title = sanitizeStoredTestResultTitle(normalized.title, suffix);
     }
     if (normalized.category === 'medications') {
       normalized.rawText = sanitizeStoredMedicationText(normalized.rawText);
@@ -445,8 +439,9 @@ export class JsonMedicalStore {
       normalized.title = sanitizeStoredVisitTitle(normalized.title, normalized.snippet);
     }
     if (normalized.category === 'test-results') {
-      normalized.snippet = sanitizeStoredTestResultText(normalized.snippet, normalized.patient);
-      normalized.title = sanitizeStoredTestResultTitle(normalized.title, normalized.patient);
+      const suffix = patientSuffix(normalized.patient);
+      normalized.snippet = sanitizeStoredTestResultText(normalized.snippet, suffix);
+      normalized.title = sanitizeStoredTestResultTitle(normalized.title, suffix);
     }
     if (normalized.category === 'medications') {
       normalized.snippet = sanitizeStoredMedicationText(normalized.snippet);

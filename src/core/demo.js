@@ -2,7 +2,7 @@
 // Copyright (C) 2026 lifan-builds. Foliofen CLI; Section 7 attribution terms in ATTRIBUTION.md.
 import { buildAgentJsonlExport } from './agent-jsonl-export.js';
 
-const GENERATED_AT = '2026-01-15T12:00:00.000Z';
+export const DEMO_GENERATED_AT = '2026-01-15T12:00:00.000Z';
 
 export function buildSyntheticDemo() {
   const patient = { key: 'synthetic-demo-patient', label: 'Synthetic Demo Patient' };
@@ -16,7 +16,7 @@ export function buildSyntheticDemo() {
       date: '2026-01-15',
       rawText: 'Synthetic example only. Sample value: 7.2 units.',
       sourceUrl: 'https://mychart.example.org/mychart/app/test-results/details?synthetic=1',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-visit-1',
@@ -28,7 +28,7 @@ export function buildSyntheticDemo() {
       clinicalText: 'Synthetic example only. The care plan was reviewed.',
       rawText: 'Synthetic example only. The care plan was reviewed.',
       sourceUrl: 'https://mychart.example.org/mychart/app/visits/note?synthetic=1',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
   ];
   const cards = records.map((record) => ({
@@ -44,7 +44,7 @@ export function buildSyntheticDemo() {
     cards,
     records,
     all: true,
-    generatedAt: GENERATED_AT,
+    generatedAt: DEMO_GENERATED_AT,
     filters: { demo: true },
   });
 
@@ -81,7 +81,7 @@ export function buildSyntheticClinicalDemoStore() {
         'Your value is 2.10 mIU/L',
       ].join('\n'),
       sourceUrl: 'https://mychart.example.org/mychart/app/test-results/details?synthetic=lab-1',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-lab-2025-10-15',
@@ -104,7 +104,7 @@ export function buildSyntheticClinicalDemoStore() {
         'Your value is 4.2 mmol/L',
       ].join('\n'),
       sourceUrl: 'https://mychart.example.org/mychart/app/test-results/details?synthetic=lab-2',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-lab-2026-01-15',
@@ -130,7 +130,7 @@ export function buildSyntheticClinicalDemoStore() {
         'Your value is 4.2 mmol/L',
       ].join('\n'),
       sourceUrl: 'https://mychart.example.org/mychart/app/test-results/details?synthetic=lab-3',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-med-atorvastatin',
@@ -142,7 +142,7 @@ export function buildSyntheticClinicalDemoStore() {
       rawText: 'Atorvastatin 20 MG Oral Tablet\nCommonly known as: Lipitor\nTake 1 tablet by mouth daily.\nStarted taking Oct 16, 2025\nPrescribed Oct 16, 2025\nApproved by Alex Rivera, MD',
       summary: 'Atorvastatin 20 MG Oral Tablet — Take 1 tablet by mouth daily.',
       sourceUrl: 'https://mychart.example.org/mychart/app/medications?synthetic=med-1',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-med-metformin',
@@ -154,7 +154,7 @@ export function buildSyntheticClinicalDemoStore() {
       rawText: 'Metformin HCl 500 MG Extended-Release Tablet\nTake 1 tablet by mouth twice daily with meals.\nStarted taking Jul 12, 2025\nPrescribed Jul 12, 2025\nApproved by Alex Rivera, MD',
       summary: 'Metformin HCl 500 MG Extended-Release Tablet — Take 1 tablet by mouth twice daily with meals.',
       sourceUrl: 'https://mychart.example.org/mychart/app/medications?synthetic=med-2',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-summary-conditions',
@@ -171,7 +171,7 @@ export function buildSyntheticClinicalDemoStore() {
       ].join('\n'),
       summary: 'Prediabetes; Hyperlipidemia; Subclinical hypothyroidism monitoring',
       sourceUrl: 'https://mychart.example.org/mychart/app/health-summary?synthetic=conditions',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-visit-2025-10-15',
@@ -189,7 +189,7 @@ export function buildSyntheticClinicalDemoStore() {
       ].join('\n'),
       rawText: 'Synthetic example only. Started atorvastatin 20 mg nightly; continue metformin ER.',
       sourceUrl: 'https://mychart.example.org/mychart/app/visits/note?synthetic=visit-1',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
     {
       id: 'synthetic-visit-2026-01-14',
@@ -209,7 +209,7 @@ export function buildSyntheticClinicalDemoStore() {
       ].join('\n'),
       rawText: 'Synthetic example only. Ordered morning A1c, lipid panel, and TSH; follow up in 3 months.',
       sourceUrl: 'https://mychart.example.org/mychart/app/visits/note?synthetic=visit-2',
-      extractedAt: GENERATED_AT,
+      extractedAt: DEMO_GENERATED_AT,
     },
   ];
   const cards = records.map((record) => ({
@@ -225,12 +225,12 @@ export function buildSyntheticClinicalDemoStore() {
   }));
 
   return {
-    generatedAt: GENERATED_AT,
+    generatedAt: DEMO_GENERATED_AT,
     sourceFormat: 'synthetic-demo',
     records,
     cards,
     syncMetadata: {
-      lastDeepSyncAt: GENERATED_AT,
+      lastDeepSyncAt: DEMO_GENERATED_AT,
       lastIncrementalExportAt: '',
     },
   };
