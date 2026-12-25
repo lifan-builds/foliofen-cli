@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- Add native Option A `report_issue` as the 8th MCP tool (`foliofen-cli mcp`) and `foliofen-cli report-issue --json` CLI parity with two-step user confirmation, pre-filled GitHub issue URLs / authenticated `gh` submission, and zero cloud phone-home.
+- Enforce a single boundary sanitizer with 16 KiB payload limits, auto-redacted `~/` diagnostics, and fail-fast hard-rejection of secrets, PII, raw home paths, and clinical PHI (MRN, DOB + identifier, clinical note excerpts, and patient portal IDs).
+- Propagate rejected visit clinical-notes DOM evaluation errors cleanly in the sync runner, and streamline offline startup, record loading, and extraction.
+
 ## 0.1.6
 
 - Check the portal origin before authentication and protect private data in JSON summaries.
