@@ -54,6 +54,7 @@ const EXPECTED_TOOLS = [
   'list_medications',
   'list_visits',
   'get_visit_prep_brief',
+  'report_issue',
 ];
 
 const EVIDENCE_FILES = [
@@ -68,6 +69,7 @@ const EVIDENCE_FILES = [
   'export-jsonl-summary.json',
   'export-inspect.json',
   'export-md-summary.json',
+  'report-issue-draft.json',
   'mcp-demo.jsonl',
 ];
 
@@ -127,6 +129,27 @@ try {
   );
   assert.equal(mdSummary.outputPath, '[private output path]');
   assert.equal(mdSummary.recordCount, demo.records.length);
+
+  const issueDraft = JSON.parse(
+    saveEvidence(
+      'report-issue-draft.json',
+      runCli([
+        'report-issue',
+        '--category',
+        'bug',
+        '--title',
+        'Synthetic verification draft report',
+        '--description',
+        'Synthetic description verifying draft_ready output with zero PHI or secrets.',
+        '--tool-name',
+        'get_lab_trends',
+        '--json',
+      ]),
+    ),
+  );
+  assert.equal(issueDraft.status, 'draft_ready');
+  assert.equal(issueDraft.confirmedByUser, false);
+  assert.ok(issueDraft.githubIssueUrl.startsWith('https://github.com/lifan-builds/foliofen-cli/issues/new?'));
 
   const mcpInput = [
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '1' } } },

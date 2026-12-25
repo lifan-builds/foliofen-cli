@@ -40,3 +40,6 @@ and data-retention terms apply. foliofen-cli cannot enforce those terms.
 Never attach records, screenshots, cookies, credentials, portal URLs, patient
 names, dates of birth, or clinical excerpts to a public issue. Reproduce bugs
 with synthetic values such as `Demo Patient`, `example.org`, and invented dates.
+`foliofen-cli report-issue` and the MCP `report_issue` tool enforce two-step
+local draft confirmation (zero cloud phone-home) and hard-reject secrets, PII,
+raw home paths, and clinical PHI before generating a draft or invoking `gh`.
