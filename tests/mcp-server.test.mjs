@@ -157,11 +157,21 @@ test('CLI mcp --demo completes full JSON-RPC 2.0 stdio protocol round-trip acros
     'list_medications',
     'list_visits',
     'get_visit_prep_brief',
+    'report_issue',
   ]);
   for (const tool of tools) {
-    assert.equal(tool.annotations.readOnlyHint, true);
-    assert.equal(tool.annotations.destructiveHint, false);
-    assert.equal(tool.annotations.openWorldHint, false);
+    if (tool.name === 'report_issue') {
+      assert.deepEqual(tool.annotations, {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      });
+    } else {
+      assert.equal(tool.annotations.readOnlyHint, true);
+      assert.equal(tool.annotations.destructiveHint, false);
+      assert.equal(tool.annotations.openWorldHint, false);
+    }
     assert.equal(Object.prototype.hasOwnProperty.call(tool.inputSchema.properties, 'storePath'), false, `${tool.name} must not accept arbitrary storePath overrides`);
   }
 
@@ -584,7 +594,7 @@ test('MCP server enforces strict schema validation and gates 2025-06-18-only fie
   });
   for (const tool of tools202503.result.tools) {
     assert.equal(Object.prototype.hasOwnProperty.call(tool, 'title'), false);
-    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.equal(tool.annotations.readOnlyHint, tool.name !== 'report_issue');
   }
   const call202503 = await server.handleMessage({
     jsonrpc: '2.0',

@@ -191,19 +191,50 @@ Example MCP client configuration (`claude_desktop_config.json` / `mcp_config.jso
 
 Or if installed globally, use `"command": "foliofen-cli", "args": ["mcp"]`. Keeping bare `npx -y @lifan-builds/foliofen-cli mcp` (without `@latest`) stays offline-safe while background auto-updates refresh the cached install in place.
 
-Read-only tools exposed by `foliofen-cli mcp`:
+Tools exposed by `foliofen-cli mcp`:
 
 | Tool | Purpose |
 | --- | --- |
-| `list_records` | List record metadata with optional `category`, `patient`, `sourceHost`, and `days`/date filters |
-| `search_records` | Search across titles, visit notes, lab components, and medications with matched excerpts |
-| `get_record` | Read full text, clinical metadata, quality flags, and attachment metadata by record `id` |
-| `get_lab_trends` | Compute longitudinal lab series, deltas, out-of-range flags, directional trends, and Markdown tables |
-| `list_medications` | List active or historical medications with dosing instructions and start dates |
-| `list_visits` | Summarize recent visit notes, clinicians, highlights, and documented follow-up items |
-| `get_visit_prep_brief` | Generate the complete longitudinal clinical brief (`md` or `json`) and structured visit-prep questions |
+| `list_records` | List record metadata with optional `category`, `patient`, `sourceHost`, and `days`/date filters (read-only) |
+| `search_records` | Search across titles, visit notes, lab components, and medications with matched excerpts (read-only) |
+| `get_record` | Read full text, clinical metadata, quality flags, and attachment metadata by record `id` (read-only) |
+| `get_lab_trends` | Compute longitudinal lab series, deltas, out-of-range flags, directional trends, and Markdown tables (read-only) |
+| `list_medications` | List active or historical medications with dosing instructions and start dates (read-only) |
+| `list_visits` | Summarize recent visit notes, clinicians, highlights, and documented follow-up items (read-only) |
+| `get_visit_prep_brief` | Generate the complete longitudinal clinical brief (`md` or `json`) and structured visit-prep questions (read-only) |
+| `report_issue` | Draft or submit a sanitized GitHub issue using two-step user confirmation (`confirmedByUser=false` first) with strict PHI/secret rejection |
 
-`foliofen-cli mcp` is strictly read-only over your health data: it reads only the configured local store (or built-in synthetic demo store when `--demo` is set), never mutates store files on disk, and never sends clinical records over the network. (Optional background update checks fetch only public package version metadata and can be disabled with `DISABLE_AUTOUPDATER=1` or `FOLIOFEN_NO_UPDATE_CHECK=1`.) When you connect an external MCP host, that host's privacy and data-handling policy governs any records you query through it.
+All 7 clinical tools in `foliofen-cli mcp` are strictly read-only over your health data: they read only the configured local store (or built-in synthetic demo store when `--demo` is set), never mutate store files on disk, and never send clinical records over the network. `report_issue` operates strictly locally with zero cloud phone-home and never reads your local record store. (Optional background update checks fetch only public package version metadata and can be disabled with `DISABLE_AUTOUPDATER=1` or `FOLIOFEN_NO_UPDATE_CHECK=1`.) When you connect an external MCP host, that host's privacy and data-handling policy governs any records you query through it.
+
+## Reporting issues (`foliofen-cli report-issue`)
+
+Draft and submit sanitized GitHub issue reports from the CLI or MCP `report_issue` tool with zero cloud telemetry or phone-home:
+
+```bash
+# Step 1: Build a sanitized draft and pre-filled GitHub issue URL (default: unconfirmed)
+foliofen-cli report-issue \
+  --category bug \
+  --title "get_lab_trends skips <= comparator in reference range" \
+  --description "Reproducible with synthetic fixtures via foliofen-cli brief --demo." \
+  --tool-name get_lab_trends \
+  --json
+
+# Step 2: After reviewing the exact draft with the user, submit via authenticated gh CLI
+# (or open the pre-filled githubIssueUrl if gh is unavailable)
+foliofen-cli report-issue \
+  --category bug \
+  --title "get_lab_trends skips <= comparator in reference range" \
+  --description "Reproducible with synthetic fixtures via foliofen-cli brief --demo." \
+  --tool-name get_lab_trends \
+  --confirm \
+  --json
+```
+
+Safety rules for `report-issue` and MCP `report_issue`:
+
+- **Always confirm the draft with the user before submitting.** Call with `confirmedByUser: false` (or omit `--confirm`) first, review the exact title, description, diagnostics, and labels with the user, and only submit with `confirmedByUser: true` / `--confirm` after explicit approval.
+- **Never include PHI, secrets, or PII.** A single boundary sanitizer fails fast and hard-rejects private keys, credentialed URIs, Bearer/Cookie headers, API keys/PATs/JWTs, emails, SSNs, 13–19 digit card/account numbers, phone numbers, raw home paths (`/Users/...`, `/home/...`, `C:\Users\...`), and strict clinical PHI patterns (MRNs, DOB + identifiers, clinical note excerpts, and patient portal IDs). Sensitive input is never silently stripped and submitted.
+- **Zero cloud phone-home.** Submission either opens a pre-filled `github.com/lifan-builds/foliofen-cli/issues/new` URL or invokes your local authenticated `gh` CLI after confirmation.
 
 ## What stays local
 

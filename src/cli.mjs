@@ -35,6 +35,7 @@ import {
   formatClinicalBriefMarkdown,
 } from './core/clinical-brief.js';
 import { runStdioMcpServer } from './core/mcp-server.js';
+import { IssueValidationError, reportIssue } from './core/issue-report.js';
 import { writePrivateFile } from './core/private-files.js';
 import {
   compareVersions,
@@ -56,6 +57,7 @@ function usage() {
   foliofen-cli update [--check] [--json]
   foliofen-cli brief [--format md|json] [--days N|--start-date YYYY-MM-DD --end-date YYYY-MM-DD] [--demo] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--output PATH] [--json-summary] [--store PATH] [--data-dir PATH]
   foliofen-cli mcp [--demo] [--patient TEXT] [--patient-key KEY] [--patient-label-exact TEXT] [--source-host HOST] [--store PATH] [--data-dir PATH]
+  foliofen-cli report-issue --category bug|wrong_behavior|missing_feature|compatibility|docs|other --title TEXT --description TEXT [--tool-name NAME] [--version VER] [--diagnostics TEXT] [--confirm] [--json]
   foliofen-cli browser start [--visible|--headless] [--profile PATH] [--data-dir PATH] [--url URL]
   foliofen-cli browser check
   foliofen-cli browser validate
@@ -127,6 +129,12 @@ function parseOptions(argv) {
     else if (arg === '--id') options.id = next();
     else if (arg === '--demo') options.demo = true;
     else if (arg === '--format') options.format = next();
+    else if (arg === '--title') options.title = next();
+    else if (arg === '--description') options.description = next();
+    else if (arg === '--tool-name') options.toolName = next();
+    else if (arg === '--version') options.version = next();
+    else if (arg === '--diagnostics' || arg === '--redacted-diagnostics') options.redactedDiagnostics = next();
+    else if (arg === '--confirm' || arg === '--confirmed-by-user') options.confirmedByUser = true;
     else if (!arg.startsWith('-')) {
       if (!options._) options._ = [];
       options._.push(arg);
@@ -588,7 +596,43 @@ async function commandBrief(options = {}) {
   return brief;
 }
 
-export async function main(argv = process.argv.slice(2)) {
+async function commandReportIssue(options = {}, issueOptions = {}) {
+  const payload = {
+    category: options.category,
+    title: options.title,
+    description: options.description,
+    ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
+    ...(options.version !== undefined ? { version: options.version } : {}),
+    ...(options.redactedDiagnostics !== undefined
+      ? { redactedDiagnostics: options.redactedDiagnostics }
+      : {}),
+    confirmedByUser: Boolean(options.confirmedByUser),
+  };
+  const result = await reportIssue(payload, issueOptions);
+  if (options.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return result;
+  }
+  if (result.status === 'submitted') {
+    console.log(`Created GitHub issue #${result.issueNumber}: ${result.issueUrl}`);
+    return result;
+  }
+  if (result.status === 'gh_unavailable') {
+    console.log(`GitHub CLI submission unavailable (${result.reason}).`);
+    console.log(`Open pre-filled issue URL: ${result.githubIssueUrl}`);
+    if (result.urlTruncated) {
+      console.log('Note: URL was truncated to 6000 characters; paste the full draft body from --json if needed.');
+    }
+    return result;
+  }
+  console.log(`Draft ready (${result.draft.labels.join(', ')}): ${result.draft.title}`);
+  console.log(`GitHub issue URL: ${result.githubIssueUrl}`);
+  console.log(`gh CLI submission available: ${result.canSubmitViaGh ? 'yes' : 'no'}`);
+  console.log('Review the draft to verify zero PHI, secrets, or PII, then re-run with --confirm or open the URL above.');
+  return result;
+}
+
+export async function main(argv = process.argv.slice(2), runtimeOptions = {}) {
   const [command, subcommand] = argv;
   if (command === '--version' || command === '-v') {
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -596,7 +640,7 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
   const hasSubcommand = ['browser', 'records', 'export'].includes(command);
-  const commandHelp = (hasSubcommand || ['brief', 'mcp', 'update'].includes(command))
+  const commandHelp = (hasSubcommand || ['brief', 'mcp', 'update', 'report-issue'].includes(command))
     && ['help', '--help', '-h'].includes(subcommand);
   if (!command || command === '--help' || command === '-h' || commandHelp) {
     process.stdout.write(usage());
@@ -613,6 +657,7 @@ export async function main(argv = process.argv.slice(2)) {
     throw new Error('--json-summary is supported by brief, export markdown, and export jsonl.');
   }
   if (command === 'update') return commandUpdate(options);
+  if (command === 'report-issue') return commandReportIssue(options, runtimeOptions.issueOptions);
   if (command === 'brief') {
     if (options.demo) return commandBrief(options);
     applyRuntimePathDefaults(options);
@@ -656,7 +701,11 @@ function realPathOrOriginal(value) {
 
 if (import.meta.url === invokedUrl) {
   main().catch((error) => {
-    console.error(error.message);
+    if (error instanceof IssueValidationError && process.argv.includes('--json')) {
+      console.error(JSON.stringify({ error: error.toPayload() }, null, 2));
+    } else {
+      console.error(error.message);
+    }
     process.exit(1);
   });
 }

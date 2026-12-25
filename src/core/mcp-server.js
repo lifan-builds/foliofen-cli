@@ -13,6 +13,11 @@ import {
 } from './clinical-brief.js';
 import { normalizeClinicalDateForRange } from './clinical-dates.js';
 import {
+  ISSUE_REPORT_CATEGORIES,
+  IssueValidationError,
+  reportIssue,
+} from './issue-report.js';
+import {
   jsonRpcError,
   jsonRpcResult,
   runStdioJsonRpcTransport,
@@ -47,6 +52,13 @@ const READ_ONLY_TOOL_ANNOTATIONS = {
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: false,
+};
+
+const REPORT_ISSUE_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
 };
 
 const COMMON_SCOPE_PROPERTIES = {
@@ -229,6 +241,48 @@ export const MCP_TOOLS = [
         },
         ...COMMON_SCOPE_PROPERTIES,
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'report_issue',
+    title: 'Report Issue',
+    description: 'Draft or submit a sanitized GitHub issue for Foliofen CLI (zero cloud phone-home). Always call with confirmedByUser=false first, review the draft with the user to confirm zero PHI/secrets/PII, then call again with confirmedByUser=true to submit via gh CLI or obtain a pre-filled GitHub issue URL.',
+    annotations: REPORT_ISSUE_TOOL_ANNOTATIONS,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: {
+          type: 'string',
+          enum: ISSUE_REPORT_CATEGORIES,
+          description: 'Issue category: bug, wrong_behavior, missing_feature, compatibility, docs, or other.',
+        },
+        title: {
+          type: 'string',
+          description: 'Concise single-line issue summary (3-160 characters; no PHI, secrets, PII, or raw home paths).',
+        },
+        description: {
+          type: 'string',
+          description: 'Detailed issue description and synthetic reproduction steps (10-4000 characters; never include PHI, clinical notes, MRNs, DOBs, portal IDs, secrets, or raw home paths).',
+        },
+        toolName: {
+          type: 'string',
+          description: 'Optional MCP tool or CLI command name (max 80 characters).',
+        },
+        version: {
+          type: 'string',
+          description: 'Optional Foliofen CLI version (max 40 characters; auto-populated if omitted).',
+        },
+        redactedDiagnostics: {
+          type: 'string',
+          description: 'Optional sanitized doctor/OS/version diagnostics (max 2000 characters; home directories are replaced with ~/; auto-populated if omitted).',
+        },
+        confirmedByUser: {
+          type: 'boolean',
+          description: 'Two-step confirmation flag. Keep false (default) to generate a reviewable draft; set true only after the user reviews and approves the exact draft.',
+        },
+      },
+      required: ['category', 'title', 'description'],
       additionalProperties: false,
     },
   },
@@ -418,12 +472,26 @@ const TOOL_HANDLERS = {
     const text = format === 'json' ? JSON.stringify(brief, null, 2) : markdown;
     return ctx.toolSuccess(text, brief);
   },
+
+  async report_issue(args, ctx) {
+    try {
+      const result = await reportIssue(args, ctx.issueOptions);
+      return ctx.toolSuccess(JSON.stringify(result, null, 2), result);
+    } catch (error) {
+      if (error instanceof IssueValidationError) {
+        const payload = { error: error.toPayload() };
+        return ctx.toolError(JSON.stringify(payload, null, 2), payload);
+      }
+      throw error;
+    }
+  },
 };
 
 export function createFoliofenMcpServer(serverOptions = {}) {
   const lockedStorePath = serverOptions.storePath || DEFAULT_STORE_PATH;
   const lockedDemo = Boolean(serverOptions.demo);
   const updateOptions = serverOptions.updateOptions || {};
+  const issueOptions = serverOptions.issueOptions || {};
   let negotiatedProtocolVersion = SUPPORTED_MCP_PROTOCOL_VERSIONS[0];
   let backgroundUpdateController = null;
   let backgroundUpdateStarted = false;
@@ -522,11 +590,20 @@ export function createFoliofenMcpServer(serverOptions = {}) {
     };
   }
 
+  function makeToolError(text, structuredContent) {
+    return {
+      content: [{ type: 'text', text: String(text) }],
+      ...(supports20250618() && structuredContent !== undefined ? { structuredContent } : {}),
+      isError: true,
+    };
+  }
+
   const toolContext = {
     loadScopedCards,
     resolveScope,
+    issueOptions,
     toolSuccess: makeToolSuccess,
-    toolError,
+    toolError: makeToolError,
   };
 
   async function executeTool(name, rawArgs = {}) {
@@ -606,7 +683,7 @@ export function createFoliofenMcpServer(serverOptions = {}) {
         version: PACKAGE_VERSION,
       };
       const updateNotice = prepareInitializeUpdateCheck();
-      const baseInstructions = `${MCP_ATTRIBUTION}. Strictly read-only local health record MCP server over exported MyChart stores (zero clinical record egress, zero store writes). Does not provide medical advice.`;
+      const baseInstructions = `${MCP_ATTRIBUTION}. Local-first health record MCP server over exported MyChart stores (all 7 clinical tools are strictly read-only with zero clinical record egress and zero store writes; report_issue drafts user-confirmed non-PHI GitHub issues locally). Does not provide medical advice.`;
       const instructions = updateNotice ? `${baseInstructions} ${updateNotice}` : baseInstructions;
       return jsonRpcResult(id, {
         protocolVersion,
