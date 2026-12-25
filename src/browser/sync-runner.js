@@ -577,7 +577,7 @@ async function loadMoreVisits(page, beforeNavigation) {
   return await page.$$eval('[role="link"][data-id]', (elements) => elements.length) > count;
 }
 
-async function openVisitClinicalNotesIfPresent(page) {
+export async function openVisitClinicalNotesIfPresent(page) {
   const clicked = await page.evaluate(() => {
     const candidate = [...document.querySelectorAll('a, button, [role="link"], [role="button"]')]
       .find((element) => /view clinical notes/i.test(
@@ -587,7 +587,7 @@ async function openVisitClinicalNotesIfPresent(page) {
     candidate.scrollIntoView({ block: 'center' });
     candidate.click();
     return true;
-  }).catch(() => false);
+  });
   if (!clicked) return false;
   await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 5000 }).catch(() => {});
   await waitForRouteReady(page, 'visits');
