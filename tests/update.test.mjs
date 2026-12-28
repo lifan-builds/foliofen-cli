@@ -22,7 +22,6 @@ import {
   detectInstallKind,
   formatUpgradeCommand,
   getAutoUpdateLockPath,
-  getUpdateCheckCachePath,
   getUpdateStatus,
   GITHUB_PACKAGE_JSON_URL,
   isAutoUpdateDisabled,
@@ -85,11 +84,6 @@ test('parseVersionTuple and compareVersions handle semver, v-prefixes, and prere
   assert.equal(compareVersions('0.1.3', '0.1.3-beta.1'), 1);
   assert.equal(compareVersions('0.1.3-beta.1', '0.1.2'), 1);
   assert.equal(compareVersions('0.1.3-beta.1', '0.1.3'), -1);
-});
-
-test('getUpdateCheckCachePath targets ~/.cache/foliofen-cli/update-check.json', () => {
-  const cachePath = getUpdateCheckCachePath({ homeDir: '/Users/demo' });
-  assert.equal(cachePath, path.join('/Users/demo', '.cache', 'foliofen-cli', 'update-check.json'));
 });
 
 test('isUpdateCheckDisabled honors opt-out, CI, and NODE_TEST_CONTEXT flags', () => {

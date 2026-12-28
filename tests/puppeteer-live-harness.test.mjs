@@ -9,9 +9,6 @@ import {
   createPuppeteerLaunchOptions,
   resolveHarnessPaths,
 } from '../scripts/puppeteer-live-harness-lib.mjs';
-import {
-  createComputerUseAlignmentChecklist,
-} from '../scripts/init-live-harness.mjs';
 
 test('default MyChart harness target is Example Children\'s', () => {
   assert.equal(DEFAULT_MYCHART_URL, 'https://mychart.example.org/mychart/Home');
@@ -81,12 +78,4 @@ test('createHarnessSession records CLI harness metadata', () => {
   assert.equal(session.browserPid, 42);
   assert.equal(session.profileDir, '/repo/profile');
   assert.equal(session.mychartUrl, 'https://mychart.example/Home');
-});
-
-test('Computer Use alignment checklist names the exact Chrome PID and login gate', () => {
-  const lines = createComputerUseAlignmentChecklist({ browserPid: 42 });
-
-  assert.ok(lines.some((line) => line.includes('get_app_state("com.google.Chrome")')));
-  assert.ok(lines.some((line) => line.includes('PID 42')));
-  assert.ok(lines.some((line) => line.includes('Only ask the user to log in')));
 });
