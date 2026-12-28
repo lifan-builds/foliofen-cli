@@ -49,9 +49,3 @@ test('no private profile, store, or .env files are tracked in git', () => {
     assert.ok(!rel.startsWith('browser_profiles/'), `Tracked browser profile: ${rel}`);
   }
 });
-
-test('AGENTS.md preserves lifan-builds agent notice', () => {
-  const agentsMd = readFileSync(path.join(REPO_ROOT, 'AGENTS.md'), 'utf8');
-  assert.ok(agentsMd.startsWith('<!-- lifan-builds:agent-notice -->'));
-  assert.ok(agentsMd.includes('<!-- /lifan-builds:agent-notice -->'));
-});

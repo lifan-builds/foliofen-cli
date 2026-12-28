@@ -257,7 +257,7 @@ async function extractVisitFrames(page, {
     .slice(0, MAX_VISIT_NOTE_FRAMES);
   const extractions = [];
   for (const frame of frames) {
-    await ensureExtractorInstalled(frame).catch(() => {});
+    await ensureExtractorInstalled(frame);
     const result = await frame.evaluate((topSourceUrl, topPatient, topNoteHeader) => {
       const collectDeepText = (rootNode) => {
         const pieces = [];
@@ -1130,7 +1130,7 @@ export async function runPuppeteerDeepSync({
     status.completionReason = 'fatal_error';
     status.freshnessSafe = false;
     status.finishedAt = new Date().toISOString();
-    await persistRun({ forceCheckpoint: true }).catch(() => {});
+    await persistRun({ forceCheckpoint: true });
     throw error;
   } finally {
     process.removeListener('SIGINT', requestAbort);
